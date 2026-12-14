@@ -20,7 +20,7 @@
 - Show the Bot list directly in the default Paseo sidebar. Selecting a Bot opens its native Agent chat. Keep the Bot section separate from Workspaces, and exclude Bot sessions from automatic Workspace session renaming.
 - Place the top separator below Schedules with an 8 px top margin. Match the Workspaces font size, color, and spacing for the section title and the add and settings icons. Inset the Bot row highlight by 8 px on each side, render the avatar at 30 px, and align the avatar and name with native Session rows.
 - Use the same themed background for hover and selection. The selected state follows the focused Paseo Agent, persists after the pointer leaves, and updates when focus moves between chats. On desktop, show the settings button on row hover or when it has focus. Keep it visible on narrow and mobile layouts.
-- List every Bot and let the host sidebar scroll when needed. Show the running status at the lower-right corner of the avatar. Show completion or failure after a run and clear the unread state when its chat is opened.
+- List every active Bot and let the host sidebar scroll when needed. Keep archived Bots behind the archive icon beside the add button, and show the icon only when there are archived Bots. Show the running status at the lower-right corner of the avatar. Show completion or failure after a run and clear the unread state when its chat is opened.
 
 ## Settings and dialogs
 

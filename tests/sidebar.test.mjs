@@ -17,6 +17,7 @@ let onAssistantChange;
 let sidebarSettings;
 let updateBot;
 let openBotRequest;
+let effects;
 const opened = { kind: "agent", id: "agent", hostId: "host", key: '["host","agent"]' };
 const pressHandlers = new Map();
 const pressStyles = new Map();
@@ -34,7 +35,7 @@ const element = (tag) => ({ children, accessibilityLabel, accessibilityState, "a
 const cache = new QueryClient();
 cache.setQueryData(["assistants", "list"], { bots: [fixture] });
 const stubs = {
-  react: { ...require("react"), useState(initial) {
+  react: { ...require("react"), useEffect(effect) { effects?.push(effect); }, useState(initial) {
     const state = useState(initial);
     if (sidebarSettings && initial === null) return [sidebarSettings.value, (value) => { sidebarSettings.value = value; }];
     return state;
@@ -78,6 +79,7 @@ const stubs = {
     SettingsSwitch: ({ label, value }) => createElement("button", { "aria-label": label, "aria-checked": value }),
     TextInput: element("input"),
     Icon: () => null,
+    useToast: () => ({ show() {}, error() {} }),
     // The host's kit calls useSidebarItemFrame, which throws in a sidebar view or screen.
     SidebarRow: () => { throw new Error("SidebarRow must render inside a sidebar item"); },
     SidebarSeparator: () => { throw new Error("SidebarSeparator must render inside a sidebar item"); },
@@ -534,6 +536,74 @@ test("the grid renders every Bot without expansion controls", () => {
   } finally {
     cache.setQueryData(key, { bots: [fixture] });
   }
+});
+
+test("archived Bots leave the grid and shortcuts and wait behind the header icon", async () => {
+  await loadModule(resolve(import.meta.dirname, "../client/data")).sidebarOrder.load();
+  const key = ["assistants", "list"];
+  const archived = { ...fixture, id: "event", name: "Event", archivedAt: "2026-12-14T00:00:00.000Z" };
+  const next = { ...fixture, id: "next", name: "Next" };
+  const calls = [];
+  try {
+    cache.setQueryData(key, { bots: [fixture, archived, next] });
+    shortcutHandlers.clear();
+    const markup = renderSidebar({ shortcutsEnabled: true, openScreen: (input) => calls.push(input) });
+    assert.match(markup, /aria-label="archivedBots \(1\)"/);
+    assert.ok(markup.indexOf("archivedBots (1)") < markup.indexOf('aria-label="add"'));
+    assert.doesNotMatch(markup, /aria-label="Event/);
+    assert.doesNotMatch(markup, /data-testid="paseo-bots-archived-unread"/);
+    const before = requests.length;
+    shortcutHandlers.get("bot.position.2")({ action: "bot.position.2" });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(requests.slice(before).filter(({ op }) => op === "open").map(({ id }) => id), ["next"]);
+
+    cache.setQueryData(key, { bots: [fixture, { ...archived, unread: { id: "result", failed: false } }] });
+    assert.match(renderSidebar(), /data-testid="paseo-bots-archived-unread"/);
+    cache.setQueryData(key, { bots: [fixture] });
+    assert.doesNotMatch(renderSidebar(), /archivedBots/);
+  } finally {
+    shortcutHandlers.clear();
+    cache.setQueryData(key, { bots: [fixture] });
+  }
+});
+
+test("a client that first sees a Bot archived still keeps its slot for restoring", async () => {
+  const { sidebarOrder } = loadModule(resolve(import.meta.dirname, "../client/data"));
+  await sidebarOrder.load();
+  const key = ["assistants", "list"];
+  const { remember } = sidebarOrder;
+  const saved = [];
+  sidebarOrder.remember = async (keys) => { saved.push(keys.map((value) => JSON.parse(value)[1])); };
+  effects = [];
+  try {
+    cache.setQueryData(key, { bots: [{ ...fixture, id: "event", archivedAt: "2026-12-14T00:00:00.000Z" }, { ...fixture, id: "next" }] });
+    renderSidebar();
+    for (const effect of effects) if (String(effect).includes("remember")) effect();
+    assert.deepEqual(saved, [["event", "next"]]);
+  } finally {
+    effects = undefined;
+    sidebarOrder.remember = remember;
+    cache.setQueryData(key, { bots: [fixture] });
+  }
+});
+
+test("archiving and restoring update the list before the refresh finishes", async () => {
+  const { useAssistantData } = loadModule(resolve(import.meta.dirname, "../client/data"));
+  const key = ["assistants", "list"];
+  const client = new QueryClient();
+  client.setQueryData(key, { bots: [fixture, { ...fixture, hostId: "remote" }] });
+  client.invalidateQueries = () => new Promise(() => {});
+  let change;
+  function Probe() {
+    ({ change } = useAssistantData());
+    return null;
+  }
+  renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(Probe)));
+  const archivedHosts = () => client.getQueryData(key).bots.filter(({ archivedAt }) => archivedAt).map(({ hostId }) => hostId);
+  await change({ op: "archive", id: fixture.id, hostId: "host" });
+  assert.deepEqual(archivedHosts(), ["host"]);
+  await change({ op: "restore", id: fixture.id, hostId: "host" });
+  assert.deepEqual(archivedHosts(), []);
 });
 
 test("a focused remote assistant selects only its own row when host-local IDs match", () => {

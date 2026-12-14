@@ -89,6 +89,7 @@ const bot = profileResult.extend({
   hostId: id.optional(),
   hostLabel: z.string().optional(),
   offline: z.boolean().optional(),
+  archivedAt: z.string().optional(),
 });
 export const skillId = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(64);
 const skillDraft = z.object({ id: skillId, description: z.string().trim().min(1).max(1024), body: content, replace: id.optional() });
@@ -272,6 +273,8 @@ export const assistantRpc = defineRpc({
     z.object({ op: z.literal("update"), id: botId, profile: profile.partial({ name: true }), hostId: id.optional() }),
     z.object({ op: z.literal("get"), id: botId, hostId: id.optional() }),
     z.object({ op: z.literal("delete"), id: botId, hostId: id.optional() }),
+    z.object({ op: z.literal("archive"), id: botId, hostId: id.optional() }),
+    z.object({ op: z.literal("restore"), id: botId, hostId: id.optional() }),
     z.object({ op: z.literal("mcp"), id: botId, hostId: id.optional(),
       change: z.union([z.strictObject({ action: z.enum(["list", "reopen"]) }),
         z.strictObject({ action: z.literal("auth-notice"), agentId: id, serverIds: z.array(z.uuid()).nonempty() }), mcpSettingsChange]) }),
@@ -298,6 +301,7 @@ export const assistantRpc = defineRpc({
     hubAccessUnknown: z.literal(true).optional(), nextCursor: z.uuid().optional(),
     reachableHostIds: z.array(id).optional(), registeredHostIds: z.array(id).optional(),
     initialized: z.boolean().optional(),
+    pausedTaskCount: z.number().int().optional(), unresumedTaskCount: z.number().int().optional(),
     failedHosts: z.array(z.object({ id, label: z.string() })).optional(),
   }),
 });

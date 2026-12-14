@@ -7,6 +7,7 @@ import { sidebarOrder, useAssistantChanges, useAssistantData, useAssistantList, 
 import { botOrderKey, sortSidebarBots } from "./sidebar-order";
 import { clearSuspendedMailEvent, subscribeMailEventResume } from "./event-tasks";
 import { AssistantSettings } from "./settings";
+import { ArchivedBots, ArchivedBotsButton } from "./archived-bots";
 import { useBotGridDrag } from "./bot-grid-drag";
 import { BotShortcutHandlers, readFocusedAgentKey, subscribeToAgentFocus, type ShortcutTarget } from "./bot-shortcuts";
 import { Button, ModalDismiss, Muted, Portrait, Status, row, useUiMetrics, type Theme } from "./ui";
@@ -299,6 +300,7 @@ export function AssistantSidebar({ theme, host, layout, openScreen, reviewScopes
     setSettings({ id: draft.id, hostId: draft.hostId, title: t("settings") });
     return true;
   }), [host.id, t]);
+  const [archiveOpen, setArchiveOpen] = useState(false);
   const [gridWidth, setGridWidth] = useState(0);
   const browser = globalThis as { matchMedia?: (query: string) => { matches: boolean } };
   const [reduceMotion, setReduceMotion] = useState(() => browser.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false);
@@ -319,35 +321,39 @@ export function AssistantSidebar({ theme, host, layout, openScreen, reviewScopes
   }, [hostStatuses, refetch]);
   const order = useSidebarOrder();
   const listedBots = botList.data?.bots;
-  const orderedBots = useMemo(() => listedBots && sortSidebarBots(listedBots, host.id, order.keys),
+  const sortedBots = useMemo(() => listedBots && sortSidebarBots(listedBots, host.id, order.keys),
     [listedBots, host.id, order.keys]);
+  const orderedBots = useMemo(() => sortedBots?.filter(({ archivedAt }) => !archivedAt), [sortedBots]);
+  const archivedBots = sortedBots?.filter(({ archivedAt }) => archivedAt) ?? [];
   useEffect(() => {
-    if (order.ready && orderedBots?.length) {
-      void sidebarOrder.remember(orderedBots.map((bot) => botOrderKey(bot, host.id))).catch(() => {});
+    if (order.ready && sortedBots?.length) {
+      // Include archived Bots so restoring returns them to their slot.
+      void sidebarOrder.remember(sortedBots.map((bot) => botOrderKey(bot, host.id))).catch(() => {});
     }
-  }, [host.id, order.ready, orderedBots]);
+  }, [host.id, order.ready, sortedBots]);
   const bots = orderedBots ?? [];
+  const allBots = sortedBots ?? [];
   const { tiles, removeTile } = useBotTiles(orderedBots, host.id);
   const reachable = new Set(botList.data?.reachableHostIds ?? [host.id]);
   const registered = new Set(botList.data?.registeredHostIds ?? [host.id]);
-  const settingsBot = settings?.id ? bots.find((bot) => bot.id === settings.id && bot.hostId === settings.hostId) : undefined;
+  const settingsBot = settings?.id ? allBots.find((bot) => bot.id === settings.id && bot.hostId === settings.hostId) : undefined;
   const settingsHostLabel = settingsBot && (hosts.find(({ serverId }) => serverId === settingsBot.hostId)?.label || settingsBot.hostLabel);
   const { width } = useWindowDimensions();
   const touchLayout = layout.compact || width < 500 || layout.platform !== "web" ||
     browser.matchMedia?.("(hover: none) and (pointer: coarse)").matches === true;
   const columns = Math.max(1, Math.floor((gridWidth + BOT_COLUMN_GAP) / (MIN_BOT_TILE_WIDTH + BOT_COLUMN_GAP)));
   const tileWidth = gridWidth ? Math.floor((gridWidth - (columns - 1) * BOT_COLUMN_GAP) / columns) : "100%";
-  const findBotByAgent = (key: string | undefined) => key ? bots.find((bot) =>
+  const findBotByAgent = (key: string | undefined) => key ? allBots.find((bot) =>
     bot.agentId && JSON.stringify([bot.hostId ?? host.id, bot.agentId]) === key) : undefined;
   const activeBot = findBotByAgent(focusedAgentKey) ??
-    bots.find((bot) => bot.id === activeBotId && (bot.hostId ?? host.id) === activeHostId);
+    allBots.find((bot) => bot.id === activeBotId && (bot.hostId ?? host.id) === activeHostId);
   const unreadAgentId = activeBot?.unread?.agentId ?? activeBot?.agentId;
   const pendingReviewBots = new Set<string>();
   if (reviewScopes) {
     for (const [agentId, scope] of reviewScopes) {
       if (!scope.draftIds.length) continue;
       if (scope.botId) pendingReviewBots.add(scope.botId);
-      const owner = bots.find((bot) => (bot.hostId ?? host.id) === host.id && bot.agentId === agentId);
+      const owner = allBots.find((bot) => (bot.hostId ?? host.id) === host.id && bot.agentId === agentId);
       if (owner) pendingReviewBots.add(owner.id);
     }
   }
@@ -406,7 +412,8 @@ export function AssistantSidebar({ theme, host, layout, openScreen, reviewScopes
     }
     const direction = target === "next" ? 1 : -1;
     const current = findBotByAgent(readFocusedAgentKey()) || activeBot;
-    const activeIndex = current ? bots.indexOf(current) : direction === 1 ? -1 : 0;
+    const currentIndex = current ? bots.indexOf(current) : -1;
+    const activeIndex = currentIndex < 0 && direction === -1 ? 0 : currentIndex;
     for (let offset = 1; offset <= bots.length; offset++) {
       const bot = bots[(activeIndex + offset * direction + bots.length) % bots.length];
       if (!isUnavailable(bot)) {
@@ -417,7 +424,7 @@ export function AssistantSidebar({ theme, host, layout, openScreen, reviewScopes
   }
 
   return <>
-    {shortcutsEnabled && order.ready && layout.platform === "web" && !settings && !drag.source && bots.some((bot) => !isUnavailable(bot)) &&
+    {shortcutsEnabled && order.ready && layout.platform === "web" && !settings && !archiveOpen && !drag.source && bots.some((bot) => !isUnavailable(bot)) &&
       <BotShortcutHandlers canCycle={bots.some((bot) => bot !== activeBot && !isUnavailable(bot))} onSelect={selectBot} />}
     {!settings && focusedComposer && activeBot && unreadAgentId && activeBot.unread &&
       <AcknowledgeBotResult botId={activeBot.id} agentId={unreadAgentId} resultId={activeBot.unread.id}
@@ -426,6 +433,7 @@ export function AssistantSidebar({ theme, host, layout, openScreen, reviewScopes
       <View style={{ ...row, justifyContent: "space-between", marginHorizontal: 8,
         minHeight: Math.max(36, target), paddingLeft: 8, paddingRight: 4, marginBottom: 4 }}>
         <Text style={{ flex: 1, color: theme.colors.foregroundMuted, fontFamily, fontSize: Math.round(fontSize * 12 / 14), fontWeight: "400" }}>{t("assistants")}</Text>
+        {archivedBots.length > 0 && <ArchivedBotsButton {...{ theme, t }} bots={archivedBots} onPress={() => setArchiveOpen(true)} />}
         <Button theme={theme} compact iconOnly label={t("add")} icon="Plus"
           onPress={() => setSettings({ title: t("add") })} />
         {onOpenPluginSettings && <Button theme={theme} compact iconOnly label={t("openPluginSettings")} icon="Settings2"
@@ -469,6 +477,16 @@ export function AssistantSidebar({ theme, host, layout, openScreen, reviewScopes
         })}
       </View>
     </View>
+    {archiveOpen && <Modal open title={t("archivedBots")} icon={<Icon name="Archive" size={20} color={theme.colors.foregroundMuted} />}
+      onOpenChange={(open) => { if (!open) setArchiveOpen(false); }}>
+      <Modal.Content contentContainerStyle={{ paddingHorizontal: inset, paddingVertical: 12 }}>
+        <ArchivedBots {...{ theme, isUnavailable }} bots={archivedBots} hostId={host.id} onClose={() => setArchiveOpen(false)}
+          onSettings={(bot) => {
+            setArchiveOpen(false);
+            setSettings({ id: bot.id, hostId: bot.hostId, title: t("settings") });
+          }} />
+      </Modal.Content>
+    </Modal>}
     {settings && <Modal open title={settingsBot ? [settingsBot.name, settingsHostLabel].filter(Boolean).join(" · ") : settings.title}
       icon={settingsBot ? <Portrait bot={settingsBot} size={24} /> : undefined}
       onOpenChange={(open) => {

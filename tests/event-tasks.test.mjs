@@ -71,6 +71,17 @@ test("Webhook requests deduplicate concurrently and pause discards unclaimed run
   assert.equal((await send("2")).status, 202);
 });
 
+test("resuming with a new mail cursor replaces the one saved before the pause", async (t) => {
+  const { tasks } = await fixture(t);
+  const trigger = { source: "email", connectionId: "mailbox", folder: "INBOX" };
+  const cursor = (uid) => ({ kind: "imap", validity: "1", uid });
+  const task = await tasks.change("a", { action: "create_event_task", task: { trigger, agent, prompt } }, undefined, cursor(1));
+  const paused = await tasks.change("a", { action: "pause_event_task", id: task.id, revision: task.revision });
+  await tasks.change("a", { action: "resume_event_task", id: task.id, revision: paused.revision }, undefined, cursor(90));
+  const [subscription] = await tasks.mailSubscriptions();
+  assert.deepEqual(subscription.mailCursor, cursor(90));
+});
+
 test("Paseo turn delivery remains scoped to the owning Bot and deduplicates after restart", async (t) => {
   const { root, tasks } = await fixture(t);
   await create(tasks, "a", paseo);

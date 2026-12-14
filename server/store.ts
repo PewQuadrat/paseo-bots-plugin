@@ -3,6 +3,7 @@ import { mkdir, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { defaultBotColor, type Bot, type Profile } from "../shared/bots.ts";
 import type { McpConfig } from "../shared/private-mcp.ts";
+import type { ArchivedTask } from "./archive.ts";
 import { createSerialQueue } from "./serial-queue.ts";
 import { readJson, writeJson } from "./json-file.ts";
 
@@ -15,6 +16,7 @@ export type Assistant = Omit<Bot, "running" | "waiting"> & {
   memories?: unknown[];
   latestEventReport?: string;
   defaultMailboxRevision?: string;
+  archivedTasks?: ArchivedTask[];
 };
 
 type StoredAssistant = Assistant & { privateMcp?: McpConfig };
@@ -114,6 +116,18 @@ export function createStore(root: string, seedOnRead = true) {
         bot.defaultMailboxRevision = randomUUID();
       }
       return publicAssistant(Object.assign(bot, changes));
+    }),
+    archive: (id: string, tasks: ArchivedTask[]) => mutate((bots) => {
+      const bot = find(bots, id);
+      bot.archivedAt = new Date().toISOString();
+      bot.archivedTasks = tasks;
+      return publicAssistant(bot);
+    }),
+    restore: (id: string) => mutate((bots) => {
+      const bot = find(bots, id);
+      delete bot.archivedAt;
+      delete bot.archivedTasks;
+      return publicAssistant(bot);
     }),
     remove: (id: string) => mutate((bots) => {
       const bot = find(bots, id);

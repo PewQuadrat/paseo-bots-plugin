@@ -33,9 +33,10 @@ import { listAgentOptions, preferredAgentConfig, resolveAgentSelection, selectAg
 import { createMemoryStore } from "./server/memory";
 import { EXTRACTOR_METADATA_KEY, extractTurnMemories } from "./server/memory-extractor";
 import { createStore, type Assistant } from "./server/store";
+import { archiveBot, restoreBot, type BotAutomations } from "./server/archive";
 import { botImportErrors, createBotImports } from "./server/bot-import";
 import { createSkills } from "./server/skills";
-import { applyTaskChange, editTask, expiredBotScheduleRegistration, finishedScheduleRuns, localDaemon, moveTasks, prepareNewBotSchedule, previewTaskChange, removeTasks,
+import { activeTaskIds, applyTaskChange, editTask, expiredBotScheduleRegistration, finishedScheduleRuns, localDaemon, moveTasks, prepareNewBotSchedule, previewTaskChange, removeTasks, resumePausedTask,
   TaskRunFailedError, updateTaskPermissions } from "./server/schedules";
 import { missingTimelineItems } from "./server/timeline";
 import { appendScheduleReport, createScheduleReportStore, readScheduleReportText, restoreScheduleTimeline, type ScheduleReport } from "./server/schedule-reports";
@@ -89,7 +90,7 @@ const readableErrors = new Set([
   "MCP_CONFLICT", "MCP_CWD_UNVERIFIED",
   "MCP_NOT_FOUND", "MCP_READ_ONLY", "MCP_PROVIDER_UNSUPPORTED", "MCP_OPEN_FAILED", "MCP_REOPEN_FAILED",
   "REVIEW_NOT_FOUND", "REVIEW_NO_CHANGES", "EVENT_TASK_CHANGED", "EVENT_RECEIVER_UNAVAILABLE", "APPROVAL_SETTINGS_INVALID",
-  "HUB_NOT_CONNECTED", "BOT_EXECUTION_UNAVAILABLE", "TRIGGER_NOT_AVAILABLE", "TARGET_MISMATCH", "TRIGGER_CHANGED", "ALREADY_BOUND",
+  "ARCHIVE_HUB_BOUND", "HUB_NOT_CONNECTED", "BOT_EXECUTION_UNAVAILABLE", "TRIGGER_NOT_AVAILABLE", "TARGET_MISMATCH", "TRIGGER_CHANGED", "ALREADY_BOUND",
 ]);
 
 export default function contribute(server: PluginServerContext) {
@@ -776,7 +777,7 @@ export default function contribute(server: PluginServerContext) {
     return result;
   }
 
-  async function prepareEventTask(paseo: Paseo, bot: Assistant, change: EventTaskMutation, taskId: string) {
+  async function prepareEventTask(paseo: Paseo, bot: Assistant, change: EventTaskMutation, taskId: string, skipMissedMail = false) {
     const tasks = await eventTasks;
     const before = "id" in change ? await tasks.get(bot.id, change.id, change.revision) : undefined;
     const after = "task" in change ? change.task : undefined;
@@ -797,7 +798,7 @@ export default function contribute(server: PluginServerContext) {
         const sync = await mailSync;
         try {
           const sameFolder = previous?.source === "email" && previous.connectionId === trigger.connectionId && previous.folder === trigger.folder;
-          if (sameFolder) {
+          if (sameFolder && !skipMissedMail) {
             const unchangedForward = JSON.stringify(previous.forward) === JSON.stringify(trigger.forward);
             if (change.action === "resume_event_task" || !unchangedForward) await sync.validate(bot.id, trigger);
           } else cursor = await sync.baseline(bot.id, trigger);
@@ -859,6 +860,34 @@ export default function contribute(server: PluginServerContext) {
     });
     if (input.action !== "list") notify({ id: bot.id, area: "tasks" });
     return tasks;
+  }
+
+  async function withBotAutomations<T>(paseo: Paseo, bot: Assistant, work: (automations: BotAutomations) => Promise<T>) {
+    const events = await eventTasks;
+    const owner = await taskOwner(bot);
+    async function changeEvent(id: string, action: "pause_event_task" | "resume_event_task") {
+      const task = (await events.list(bot.id)).find((item) => item.id === id);
+      if (!task || task.enabled === (action === "resume_event_task")) return;
+      // Mail received while the Bot was archived must not start a burst of runs.
+      await (await prepareEventTask(paseo, bot, { action, id, revision: task.revision }, id, true)).apply();
+    }
+    const automations = (client?: Parameters<typeof applyTaskChange>[0]): BotAutomations => ({
+      active: async () => [
+        ...(client ? await activeTaskIds(client, owner) : []).map((id) => ({ kind: "schedule" as const, id })),
+        ...(await events.list(bot.id)).filter(({ enabled }) => enabled).map(({ id }) => ({ kind: "event" as const, id })),
+      ],
+      pause: async ({ kind, id }) => {
+        if (kind === "event") await changeEvent(id, "pause_event_task");
+        else if (client) await applyTaskChange(client, owner, { action: "pause", id });
+      },
+      resume: async ({ kind, id }) => {
+        if (kind === "event") await changeEvent(id, "resume_event_task");
+        else if (client) await resumePausedTask(client, owner, id);
+      },
+    });
+    const needsDaemon = bot.archivedAt ? bot.archivedTasks?.some(({ kind }) => kind === "schedule")
+      : owner.agentIds.length || owner.scheduleIds.length;
+    return needsDaemon ? withLocalDaemon((client) => work(automations(client))) : work(automations());
   }
 
   async function taskOwner(bot: Assistant, agentId = bot.agentId) {
@@ -1388,7 +1417,7 @@ export default function contribute(server: PluginServerContext) {
         const result = await forwardToHost(input.hostId, input) as Awaited<ReturnType<typeof execute>>;
         if (!("error" in result && result.error)) {
           switch (input.op) {
-            case "create": case "delete": case "open": case "viewed": notify(); break;
+            case "create": case "delete": case "archive": case "restore": case "open": case "viewed": notify(); break;
             case "update": notify({ id: input.id, hostId: input.hostId, area: "profile" }); break;
             case "memory":
               if (input.change.action !== "list") notify({ id: input.id, hostId: input.hostId, area: "details" });
@@ -1500,6 +1529,20 @@ export default function contribute(server: PluginServerContext) {
             const updated = await store.update(bot.id, input.profile);
             notify({ id: bot.id, area: "profile" });
             return { bot: updated };
+          }
+          case "archive": {
+            // A Hub binding has no paused state, so its trigger would keep starting the hidden Bot.
+            if ((await hubBindings.list(bot.id)).length) throw new Error("ARCHIVE_HUB_BOUND");
+            const pausedTaskCount = await withBotAutomations(paseo, bot, (tasks) => archiveBot(store, bot.id, tasks));
+            notify();
+            notify({ id: bot.id, area: "tasks" });
+            return { pausedTaskCount };
+          }
+          case "restore": {
+            const unresumedTaskCount = await withBotAutomations(paseo, bot, (tasks) => restoreBot(store, bot.id, tasks));
+            notify();
+            notify({ id: bot.id, area: "tasks" });
+            return { unresumedTaskCount };
           }
           case "delete": {
             const workspaceAgents = await listWorkspaceAgents(paseo, store.workspace(bot.id));
@@ -1956,7 +1999,7 @@ export default function contribute(server: PluginServerContext) {
         } else {
           const targetValue = input.data.target!;
           const name = (/^@.+\.bot$/u.test(targetValue) ? targetValue.slice(1, -4) : targetValue).normalize("NFC");
-          const matches = bots.filter((bot) => bot.name.normalize("NFC") === name);
+          const matches = bots.filter((bot) => !bot.archivedAt && bot.name.normalize("NFC") === name);
           if (matches.length > 1) throw new Error("BOT_DELEGATION_AMBIGUOUS_TARGET");
           const [target] = matches;
           const selection = delegationSelection.safeParse(actual.metadata?.[DELEGATION_SELECTION_KEY]).data;
@@ -1984,7 +2027,7 @@ export default function contribute(server: PluginServerContext) {
   });
 
   server.handle(botDelegationSearch, async ({ query }) => {
-    const bots = await (await ready).list();
+    const bots = (await (await ready).list()).filter(({ archivedAt }) => !archivedAt);
     const counts = new Map<string, number>();
     for (const { name } of bots) {
       const key = name.normalize("NFC");
@@ -2011,8 +2054,9 @@ export default function contribute(server: PluginServerContext) {
           ? await verifyDelegationSource(agent, paseo).catch(() => undefined) : undefined;
         const sourceBot = actual && foregroundDelegationSource(actual) && await resolveBotForAgent(store, bots, actual);
         const visible = !sourceBot
-          ? bots.map(({ name, delegationNote }) => ({ name, target: `@${name}.bot`, delegationNote: delegationNote ?? "" }))
-          : bots.map(({ id, name, role, portrait, color }) => ({ id, name, role, portrait, color }));
+          ? bots.filter(({ archivedAt }) => !archivedAt).map(({ name, delegationNote }) => ({ name, target: `@${name}.bot`, delegationNote: delegationNote ?? "" }))
+          : bots.map(({ id, name, role, portrait, color, archivedAt }) =>
+            ({ id, name, role, portrait, color, ...(archivedAt && { archived: true }) }));
         const result = { bots: visible };
         return { text: JSON.stringify(result), structuredContent: result };
       } catch (error) {

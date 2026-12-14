@@ -1,4 +1,4 @@
-import { Icon } from "@getpaseo/plugin/client/ui";
+import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { SelectField } from "./rnr/select";
 import { MailSettingsLink, mailboxLabel, useMail } from "./mail-settings";
 import { useId, useRef, useState } from "react";
@@ -65,7 +65,8 @@ function ProfileEditor({ theme, data, bot, hostId, hosts, currentHostId, current
   const colorValidation = useRef<ColorValidation>(null);
   const [selectedHostId, setSelectedHostId] = useState(hostId ?? currentHostId);
   const { target } = useUiMetrics();
-  const { t, pending, error, change, setError } = data;
+  const { t, pending, pendingInput, error, change, setError } = data;
+  const toast = useToast();
   const selectableHosts = [
     { serverId: currentHostId, label: currentHostLabel, available: true },
     ...hosts.filter((host) => host.status === "online" && host.serverId !== currentHostId)
@@ -93,6 +94,13 @@ function ProfileEditor({ theme, data, bot, hostId, hosts, currentHostId, current
       } }
       : { op: "create", profile, hostId: selectedHostId });
     if (result) onClose();
+  }
+  async function toggleArchived(target: Bot) {
+    const result = await change({ op: target.archivedAt ? "restore" : "archive", id: target.id, hostId });
+    if (!result) return;
+    if (result.pausedTaskCount) toast.show(t("archivedTasksPaused", { count: result.pausedTaskCount }));
+    if (result.unresumedTaskCount) toast.error(t("restoredTasksFailed", { count: result.unresumedTaskCount }));
+    onClose();
   }
   if (bot && confirmDelete) return <ConfirmDelete {...{ theme, data }} title={t("removeNamedBot", { name: bot.name })}
     description={t("removeBotImpact")}
@@ -127,11 +135,15 @@ function ProfileEditor({ theme, data, bot, hostId, hosts, currentHostId, current
       profile={profile.agentConfig === undefined ? { ...profile, agentConfig: bot?.agentConfig } : profile}
       onChange={(fields) => setProfile((current) => ({ ...current, ...fields }))} />
     <Status {...{ theme }} text={error} />
-    <ActionBar leading={bot && <Button {...{ theme }} label={t("removeBot")}
-      icon="Trash2" iconOnly danger disabled={pending} onPress={() => setConfirmDelete(true)} />}>
+    <ActionBar leading={bot && <>
+      <Button {...{ theme }} label={t("removeBot")}
+        icon="Trash2" iconOnly danger disabled={pending} onPress={() => setConfirmDelete(true)} />
+      <Button {...{ theme }} quiet label={t(bot.archivedAt ? "restoreBot" : "archiveBot")} icon={bot.archivedAt ? "ArchiveRestore" : "Archive"}
+        disabled={pending} busy={pendingInput?.op === "archive" || pendingInput?.op === "restore"} onPress={() => void toggleArchived(bot)} />
+    </>}>
       <Button {...{ theme }} quiet label={t("cancel")} onPress={onClose} disabled={pending} />
-      <Button {...{ theme }} primary label={t(pending ? "savingBot" : bot ? "save" : "create")} onPress={() => void save()}
-        busy={pending} disabled={!bot && !selectedHostAvailable} />
+      <Button {...{ theme }} primary label={t(pendingInput?.op === "update" || pendingInput?.op === "create" ? "savingBot" : bot ? "save" : "create")} onPress={() => void save()}
+        busy={pending && pendingInput?.op !== "archive" && pendingInput?.op !== "restore"} disabled={pending || (!bot && !selectedHostAvailable)} />
     </ActionBar>
   </View>;
 }

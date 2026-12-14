@@ -93,10 +93,45 @@ async function smokeRemoteProfiles(peerHome) {
   }
 }
 
+async function smokeArchive() {
+  const provider = process.env.PASEO_BOTS_TEST_PROVIDER ?? (await rpc({ op: "agent-options" })).agentOptions.providers[0];
+  const { agentOptions } = await rpc({ op: "agent-options", config: { provider } });
+  const agent = { provider, model: agentOptions.models.find(({ isDefault }) => isDefault)?.id ?? agentOptions.models[0].id };
+  const { bot } = await rpc({ op: "create", profile: { name: tag + " archive", agentConfig: { provider } } });
+  cleanup.push(bot.id);
+  const tasks = (change) => rpc({ op: "tasks", id: bot.id, change });
+  for (const name of ["active", "paused"]) {
+    await tasks({ action: "save", name, prompt: "Test fixture.", cron: "27 4 1 1 *", timezone: "UTC", agent });
+  }
+  const statuses = async () => Object.fromEntries((await tasks({ action: "list" })).tasks.map(({ name, status }) => [name, status]));
+  const paused = (await tasks({ action: "list" })).tasks.find(({ name }) => name === "paused");
+  await tasks({ action: "pause", id: paused.id });
+  await tasks({ action: "create_event_task", task: { trigger: { source: "paseo", event: "turn_finished" }, agent, prompt: "Test fixture." } });
+  const eventEnabled = async () => (await tasks({ action: "list", kind: "event_trigger" })).eventTriggers.map(({ enabled }) => enabled);
+  const targets = async () => (await client.invokePluginRpc("personal-assistants", "bot-delegation-targets", { query: tag })).items.map(({ id }) => id);
+  const listed = async () => (await rpc({ op: "list" })).bots.find(({ id }) => id === bot.id);
+  assert.deepEqual(await targets(), [bot.id]);
+
+  assert.equal((await rpc({ op: "archive", id: bot.id })).pausedTaskCount, 2);
+  assert.ok((await listed()).archivedAt);
+  assert.deepEqual(await statuses(), { active: "paused", paused: "paused" });
+  assert.deepEqual(await eventEnabled(), [false]);
+  assert.deepEqual(await targets(), []);
+
+  assert.equal((await rpc({ op: "restore", id: bot.id })).unresumedTaskCount, 0);
+  assert.equal((await listed()).archivedAt, undefined);
+  assert.deepEqual(await statuses(), { active: "active", paused: "paused" });
+  assert.deepEqual(await eventEnabled(), [true]);
+  assert.deepEqual(await targets(), [bot.id]);
+  console.log("PASS Archiving pauses active tasks and hides the delegation target; restoring resumes only those tasks");
+}
+
 try {
   await client.connect();
   if (process.argv.includes("--missing-peer-plugin")) {
     await smokeMissingPeerPlugin();
+  } else if (process.argv.includes("--archive")) {
+    await smokeArchive();
   } else if (process.env.PASEO_BOTS_PEER_HOME) {
     await smokeRemoteProfiles(process.env.PASEO_BOTS_PEER_HOME);
   } else await smokeBasics();

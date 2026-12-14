@@ -82,8 +82,8 @@ function createAssistantCache() {
       event.query.queryKey.length !== listKey.length || !listKey.every((key, index) => event.query.queryKey[index] === key)) return;
     const list = cache.getQueryData<AssistantResult>(listKey);
     if (!list?.bots || !list.registeredHostIds?.length) return;
-    const bots = list.bots.map(({ id, name, portrait, color, primary, agentId, hostId, hostLabel, offline }) =>
-      ({ id, name, portrait, color, primary, agentId, hostId, hostLabel, offline, role: "" }));
+    const bots = list.bots.map(({ id, name, portrait, color, primary, agentId, hostId, hostLabel, offline, archivedAt }) =>
+      ({ id, name, portrait, color, primary, agentId, hostId, hostLabel, offline, archivedAt, role: "" }));
     try {
       storage.localStorage?.setItem(listStorageKey, JSON.stringify({ bots, registeredHostIds: list.registeredHostIds }));
     } catch { /* The in-memory list still works when local storage is unavailable. */ }
@@ -190,6 +190,7 @@ export function assistantErrorKey(code: string) {
     case "EVENT_RECEIVER_UNAVAILABLE": return "eventReceiverUnavailable";
     case "TRIGGER_CHANGED": return "hubNeedsReview";
     case "ALREADY_BOUND": return "hubAlreadyBound";
+    case "ARCHIVE_HUB_BOUND": return "archiveHubBound";
     case "HUB_NOT_CONNECTED": return "hubNotConnected";
     case "BOT_EXECUTION_UNAVAILABLE": return "hubExecutionUnavailable";
     case "TRIGGER_NOT_AVAILABLE": return "hubTriggerUnavailable";
@@ -258,6 +259,15 @@ export function useAssistantData(live = false) {
           bots: previous.bots?.filter((bot) => bot.id !== input.id || bot.hostId !== input.hostId),
         }));
         void refresh(cache, "list");
+      } else if (input.op === "archive" || input.op === "restore") {
+        const archivedAt = input.op === "archive" ? new Date().toISOString() : undefined;
+        await cache.cancelQueries({ queryKey: listKey });
+        cache.setQueryData<AssistantResult>(listKey, (previous) => previous && ({ ...previous,
+          bots: previous.bots?.map((bot) => bot.id === input.id && bot.hostId === input.hostId ? { ...bot, archivedAt } : bot),
+        }));
+        void refresh(cache, "list");
+        void refresh(cache, { id: input.id, hostId: input.hostId, area: "profile" });
+        void refresh(cache, { id: input.id, hostId: input.hostId, area: "tasks" });
       } else if (input.op === "update") {
         void refresh(cache, { id: input.id, hostId: input.hostId, area: "profile" });
       } else if (!live || ("hostId" in input && input.hostId && sources.has(input.hostId))) {
