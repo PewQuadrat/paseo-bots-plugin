@@ -1,4 +1,5 @@
 import { useToast } from "@getpaseo/plugin/client/ui";
+import { useState } from "react";
 import { Pressable, View } from "react-native";
 import type { Bot } from "../shared/bots";
 import { useAssistantData, type AssistantData } from "./data";
@@ -24,6 +25,7 @@ export function ArchivedBots({ theme, bots, hostId, isUnavailable, onSettings, o
   const { t, locale, change, error, pending, pendingInput } = useAssistantData();
   const toast = useToast();
   const { target } = useUiMetrics();
+  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const dateFormat = new Intl.DateTimeFormat(locale, { dateStyle: "medium" });
   async function restore(bot: Bot) {
     const last = bots.length === 1;
@@ -39,14 +41,18 @@ export function ArchivedBots({ theme, bots, hostId, isUnavailable, onSettings, o
       const date = Date.parse(bot.archivedAt ?? "");
       const archivedOn = Number.isFinite(date) ? t("botArchivedOn", { date: dateFormat.format(date) }) : t("archivedBots");
       const detail = unavailable ? [bot.hostLabel, t("offline")].filter(Boolean).join(" · ") : archivedOn;
-      return <View key={botOrderKey(bot, hostId)} style={row}>
+      const key = botOrderKey(bot, hostId);
+      return <View key={key}
+        onPointerEnter={({ nativeEvent }) => { if (nativeEvent.pointerType !== "touch") setHoveredKey(key); }}
+        onPointerLeave={() => setHoveredKey(null)}
+        style={{ ...row, borderRadius: 8, backgroundColor: !unavailable && hoveredKey === key ? theme.colors.surface2 : "transparent" }}>
         {index > 0 && <View pointerEvents="none" style={{ position: "absolute", top: 0, left: 54, right: 8,
           height: 1, backgroundColor: theme.colors.border }} />}
         <Pressable accessibilityRole="button" accessibilityLabel={[bot.name, detail, !unavailable && t("settings")].filter(Boolean).join(" · ")}
           disabled={unavailable} onPress={() => onSettings(bot)}
-          style={({ hovered, pressed }: { hovered?: boolean; pressed: boolean }) => ({
+          style={({ pressed }) => ({
             ...row, flex: 1, minWidth: 0, gap: 12, minHeight: Math.max(64, target), paddingHorizontal: 8, paddingVertical: 8, borderRadius: 8,
-            backgroundColor: hovered || pressed ? theme.colors.surface2 : "transparent",
+            backgroundColor: pressed ? theme.colors.surface2 : "transparent",
           })}>
           <Portrait bot={bot} size={34} />
           <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
