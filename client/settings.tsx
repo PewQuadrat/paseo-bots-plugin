@@ -63,8 +63,6 @@ function ProfileEditor({ theme, data, bot, hostId, hosts, currentHostId, current
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [nameFocusRequest, requestNameFocus] = useState(0);
   const colorValidation = useRef<ColorValidation>(null);
-  const [hovered, setHovered] = useState<string | null>(null);
-  const tooltip = { hovered, setHovered };
   const [selectedHostId, setSelectedHostId] = useState(hostId ?? currentHostId);
   const { target } = useUiMetrics();
   const { t, pending, pendingInput, error, change, setError } = data;
@@ -139,9 +137,9 @@ function ProfileEditor({ theme, data, bot, hostId, hosts, currentHostId, current
     <Status {...{ theme }} text={error} />
     <ActionBar leading={bot && <View style={{ ...row, gap: 4 }}>
       <Button {...{ theme }} label={t("removeBot")}
-        icon="Trash2" iconOnly tooltip={tooltip} danger disabled={pending} onPress={() => setConfirmDelete(true)} />
+        icon="Trash2" iconOnly tooltip danger disabled={pending} onPress={() => setConfirmDelete(true)} />
       <View aria-hidden style={{ width: 1, height: 18, backgroundColor: theme.colors.border }} />
-      <Button {...{ theme }} iconOnly tooltip={tooltip} label={t(bot.archivedAt ? "restoreBot" : "archiveBot")} icon={bot.archivedAt ? "ArchiveRestore" : "Archive"}
+      <Button {...{ theme }} iconOnly tooltip label={t(bot.archivedAt ? "restoreBot" : "archiveBot")} icon={bot.archivedAt ? "ArchiveRestore" : "Archive"}
         disabled={pending} busy={pendingInput?.op === "archive" || pendingInput?.op === "restore"} onPress={() => void toggleArchived(bot)} />
     </View>}>
       <Button {...{ theme }} quiet label={t("cancel")} onPress={onClose} disabled={pending} />

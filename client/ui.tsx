@@ -142,22 +142,22 @@ export function Portrait({ bot, size = 36, reading, greeting }: {
 export function Button({ theme, label, onPress, icon, primary, danger, disabled, iconOnly, tooltip, busy, quiet, outline, accessibleLabel, compact, matchField, fullWidth }: {
   theme: Theme; label: string; onPress(): void; icon?: string; primary?: boolean; danger?: boolean;
   disabled?: boolean; iconOnly?: boolean; busy?: boolean; quiet?: boolean; outline?: boolean; accessibleLabel?: string; compact?: boolean; matchField?: boolean; fullWidth?: boolean;
-  tooltip?: { hovered: string | null; setHovered(label: string | null): void };
+  tooltip?: boolean;
 }) {
   const { colors } = theme;
   const { fontFamily, fontSize, target } = useUiMetrics();
   const size = matchField ? fieldMinHeight(target, fontSize) : compact ? Math.max(28, Math.ceil(fontSize * 1.4)) : target;
-  const buttonSize = tooltip ? Math.max(44, size) : size;
-  const insetHover = buttonSize > size && tooltip?.hovered === label && !disabled && !busy;
+  const buttonSize = tooltip && iconOnly ? Math.max(44, size) : size;
+  const insetHover = buttonSize > size;
   const [focused, setFocused] = useState(false);
-  const showTooltip = tooltip && (tooltip.hovered === null ? focused : tooltip.hovered === label);
   const filled = primary && !danger;
   const tint = filled ? colors.accentForeground : danger ? colors.statusDanger
     : quiet || iconOnly ? colors.foregroundMuted : colors.foreground;
   const glyph = busy ? <ActivityIndicator size={14} color={tint} /> : icon && <Icon name={icon} size={16} color={tint} />;
   return (
     <RnrButton accessibilityLabel={accessibleLabel ?? label} accessibilityState={{ disabled: disabled || busy, busy }}
-      onHoverIn={tooltip && (() => tooltip.setHovered(label))} onHoverOut={tooltip && (() => tooltip.setHovered(null))}
+      ref={tooltip && Platform.OS === "web"
+        ? (node) => (node as unknown as HTMLElement | null)?.setAttribute("title", label) : undefined}
       disabled={disabled || busy} hitSlop={compact ? 8 : undefined} onPress={onPress} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
       style={({ pressed, hovered }: PressableStateCallbackType & { hovered?: boolean }) => ({
         ...(fullWidth && { alignSelf: "stretch" as const, width: "100%" as const }),
@@ -167,22 +167,21 @@ export function Button({ theme, label, onPress, icon, primary, danger, disabled,
         borderColor: focused && !primary ? colors.accent : danger && primary ? colors.statusDanger : iconOnly || quiet || filled ? "transparent" : outline ? colors.foregroundMuted : colors.border,
         opacity: disabled && !busy ? .5 : filled && (pressed || hovered) ? .86 : 1,
       })}>
-      {showTooltip && !disabled && !busy && <View pointerEvents="none" aria-hidden
-        style={{ position: "absolute", bottom: (buttonSize + size) / 2, left: 0, paddingBottom: 4, width: 140, alignItems: "flex-start" }}>
-        <Text style={{ backgroundColor: colors.foreground, color: colors.surface1, borderRadius: 6, paddingHorizontal: 8,
-          paddingVertical: 5, fontFamily, fontSize: Math.max(10, fontSize - 2) }}>{label}</Text>
-      </View>}
-      {primary && focused && <View pointerEvents="none" aria-hidden style={{
-        position: "absolute", top: -4, bottom: -4, left: -4, right: -4,
-        borderWidth: 2, borderRadius: 11, borderColor: colors.foreground,
-      }} />}
-      {insetHover ? <View pointerEvents="none" style={{ position: "absolute", width: size, height: size,
-        borderRadius: 8, backgroundColor: colors.surface2, alignItems: "center", justifyContent: "center" }}>
+      {insetHover ? ({ pressed, hovered }: PressableStateCallbackType & { hovered?: boolean }) => (
+        <View pointerEvents="none" style={{ width: size, height: size, borderRadius: 8, alignItems: "center", justifyContent: "center",
+          backgroundColor: hovered || pressed ? colors.surface2 : "transparent" }}>
+          {glyph}
+        </View>
+      ) : <>
+        {primary && focused && <View pointerEvents="none" aria-hidden style={{
+          position: "absolute", top: -4, bottom: -4, left: -4, right: -4,
+          borderWidth: 2, borderRadius: 11, borderColor: colors.foreground,
+        }} />}
         {glyph}
-      </View> : glyph}
-      {!iconOnly && <Text style={{ flexShrink: 1, textAlign: "center", ...(Platform.OS === "web" && { overflowWrap: "anywhere" as const }),
-        color: tint, fontWeight: primary ? "600" : "500", fontFamily,
-        fontSize: compact ? Math.max(10, fontSize - 2) : fontSize }}>{label}</Text>}
+        {!iconOnly && <Text style={{ flexShrink: 1, textAlign: "center", ...(Platform.OS === "web" && { overflowWrap: "anywhere" as const }),
+          color: tint, fontWeight: primary ? "600" : "500", fontFamily,
+          fontSize: compact ? Math.max(10, fontSize - 2) : fontSize }}>{label}</Text>}
+      </>}
     </RnrButton>
   );
 }
