@@ -1125,6 +1125,8 @@ const translations = {
   archiveBot: ["Archive", "보관", "归档"],
   restoreBot: ["Restore", "복원", "恢复"],
   archivedBots: ["Archived", "보관됨", "已归档"],
+  botArchivedOn: ["Archived {{date}}", "{{date}} 보관", "{{date}}归档"],
+  restoringBot: ["Restoring…", "복원 중…", "恢复中…"],
   archivedTasksPaused: ["Bot archived. Tasks paused: {{count}}", "봇을 보관했습니다. 일시 중지한 작업: {{count}}개", "助手已归档，已暂停 {{count}} 个任务"],
   restoredTasksFailed: [
     "Bot restored. Tasks still paused: {{count}}. Check Tasks in Bot settings.",

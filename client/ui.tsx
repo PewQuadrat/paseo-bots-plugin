@@ -139,28 +139,37 @@ export function Portrait({ bot, size = 36, reading, greeting }: {
   );
 }
 
-export function Button({ theme, label, onPress, icon, primary, danger, disabled, iconOnly, busy, quiet, outline, accessibleLabel, compact, matchField, fullWidth }: {
+export function Button({ theme, label, onPress, icon, primary, danger, disabled, iconOnly, tooltip, busy, quiet, outline, accessibleLabel, compact, matchField, fullWidth }: {
   theme: Theme; label: string; onPress(): void; icon?: string; primary?: boolean; danger?: boolean;
   disabled?: boolean; iconOnly?: boolean; busy?: boolean; quiet?: boolean; outline?: boolean; accessibleLabel?: string; compact?: boolean; matchField?: boolean; fullWidth?: boolean;
+  tooltip?: { hovered: string | null; setHovered(label: string | null): void };
 }) {
   const { colors } = theme;
   const { fontFamily, fontSize, target } = useUiMetrics();
   const size = matchField ? fieldMinHeight(target, fontSize) : compact ? Math.max(28, Math.ceil(fontSize * 1.4)) : target;
+  const buttonSize = tooltip ? Math.max(44, size) : size;
   const [focused, setFocused] = useState(false);
+  const showTooltip = tooltip && (tooltip.hovered === null ? focused : tooltip.hovered === label);
   const filled = primary && !danger;
   const tint = filled ? colors.accentForeground : danger ? colors.statusDanger
     : quiet || iconOnly ? colors.foregroundMuted : colors.foreground;
   return (
     <RnrButton accessibilityLabel={accessibleLabel ?? label} accessibilityState={{ disabled: disabled || busy, busy }}
+      onHoverIn={tooltip && (() => tooltip.setHovered(label))} onHoverOut={tooltip && (() => tooltip.setHovered(null))}
       disabled={disabled || busy} hitSlop={compact ? 8 : undefined} onPress={onPress} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
       style={({ pressed, hovered }: PressableStateCallbackType & { hovered?: boolean }) => ({
         ...(fullWidth && { alignSelf: "stretch" as const, width: "100%" as const }),
-        maxWidth: "100%", minHeight: size, minWidth: size, paddingHorizontal: iconOnly ? 0 : compact ? 8 : 12,
+        maxWidth: "100%", minHeight: buttonSize, minWidth: buttonSize, paddingHorizontal: iconOnly ? 0 : compact ? 8 : 12,
         backgroundColor: filled ? colors.accent : pressed || hovered ? colors.surface2 : iconOnly || quiet || outline ? "transparent" : colors.surface1,
         borderWidth: 1, borderRadius: 8,
         borderColor: focused && !primary ? colors.accent : danger && primary ? colors.statusDanger : iconOnly || quiet || filled ? "transparent" : outline ? colors.foregroundMuted : colors.border,
         opacity: disabled && !busy ? .5 : filled && (pressed || hovered) ? .86 : 1,
       })}>
+      {showTooltip && !disabled && !busy && <View pointerEvents="none" aria-hidden
+        style={{ position: "absolute", bottom: "100%", left: 0, paddingBottom: 4, width: 140, alignItems: "flex-start" }}>
+        <Text style={{ backgroundColor: colors.foreground, color: colors.surface1, borderRadius: 6, paddingHorizontal: 8,
+          paddingVertical: 5, fontFamily, fontSize: Math.max(10, fontSize - 2) }}>{label}</Text>
+      </View>}
       {primary && focused && <View pointerEvents="none" aria-hidden style={{
         position: "absolute", top: -4, bottom: -4, left: -4, right: -4,
         borderWidth: 2, borderRadius: 11, borderColor: colors.foreground,
@@ -173,19 +182,22 @@ export function Button({ theme, label, onPress, icon, primary, danger, disabled,
   );
 }
 
-export function TextAction({ theme, label, onPress, accessibleLabel, underline }: {
-  theme: Theme; label: string; onPress(): void; accessibleLabel?: string; underline?: boolean;
+export function TextAction({ theme, label, onPress, accessibleLabel, underline, disabled, busy }: {
+  theme: Theme; label: string; onPress(): void; accessibleLabel?: string; underline?: boolean; disabled?: boolean; busy?: boolean;
 }) {
   const { colors } = theme;
   const { target, fontFamily, fontSize } = useUiMetrics();
   const [focused, setFocused] = useState(false);
   return <RnrButton accessibilityLabel={accessibleLabel ?? label} onPress={onPress}
+    disabled={disabled || busy} accessibilityState={{ disabled: disabled || busy, busy }}
     onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
     style={({ pressed }: PressableStateCallbackType) => ({
-      minHeight: target, flexDirection: "column", alignItems: "stretch", justifyContent: "center", borderRadius: 2, flexShrink: 0,
-      opacity: pressed ? .7 : 1, ...(Platform.OS === "web" && { outlineColor: colors.accent }),
+      minHeight: target, flexDirection: busy ? "row" : "column", alignItems: busy ? "center" : "stretch",
+      justifyContent: "center", borderRadius: 2, flexShrink: 0,
+      opacity: disabled && !busy ? .5 : pressed ? .7 : 1, ...(Platform.OS === "web" && { outlineColor: colors.accent }),
     })}>
-    <Text style={{ color: colors.accent, fontFamily, fontSize, textDecorationLine: underline || focused ? "underline" : "none" }}>{label}</Text>
+    {busy && <ActivityIndicator size={14} color={colors.accent} />}
+    <Text style={{ color: busy ? colors.foregroundMuted : colors.accent, fontFamily, fontSize, textDecorationLine: underline || focused ? "underline" : "none" }}>{label}</Text>
   </RnrButton>;
 }
 

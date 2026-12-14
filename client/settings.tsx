@@ -12,7 +12,7 @@ import { McpSettings } from "./private-mcp";
 import { suspendedMailEvent } from "./event-tasks";
 import { Collection } from "./collection";
 import { messages } from "./strings";
-import { ActionBar, Button, ConfirmDelete, ModalLoading, ModalState, ModalText, SettingsTabs, Status, wrapRow, useUiMetrics, type Theme } from "./ui";
+import { ActionBar, Button, ConfirmDelete, ModalLoading, ModalState, ModalText, SettingsTabs, Status, row, wrapRow, useUiMetrics, type Theme } from "./ui";
 import { defaultBotColor, type Bot, type Profile } from "../shared/bots";
 
 const tabs = ["role", "memory", "skills", "mcp", "tasks"] as const;
@@ -63,6 +63,8 @@ function ProfileEditor({ theme, data, bot, hostId, hosts, currentHostId, current
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [nameFocusRequest, requestNameFocus] = useState(0);
   const colorValidation = useRef<ColorValidation>(null);
+  const [hovered, setHovered] = useState<string | null>(null);
+  const tooltip = { hovered, setHovered };
   const [selectedHostId, setSelectedHostId] = useState(hostId ?? currentHostId);
   const { target } = useUiMetrics();
   const { t, pending, pendingInput, error, change, setError } = data;
@@ -135,12 +137,13 @@ function ProfileEditor({ theme, data, bot, hostId, hosts, currentHostId, current
       profile={profile.agentConfig === undefined ? { ...profile, agentConfig: bot?.agentConfig } : profile}
       onChange={(fields) => setProfile((current) => ({ ...current, ...fields }))} />
     <Status {...{ theme }} text={error} />
-    <ActionBar leading={bot && <>
+    <ActionBar leading={bot && <View style={{ ...row, gap: 4 }}>
       <Button {...{ theme }} label={t("removeBot")}
-        icon="Trash2" iconOnly danger disabled={pending} onPress={() => setConfirmDelete(true)} />
-      <Button {...{ theme }} quiet label={t(bot.archivedAt ? "restoreBot" : "archiveBot")} icon={bot.archivedAt ? "ArchiveRestore" : "Archive"}
+        icon="Trash2" iconOnly tooltip={tooltip} danger disabled={pending} onPress={() => setConfirmDelete(true)} />
+      <View aria-hidden style={{ width: 1, height: 18, backgroundColor: theme.colors.border }} />
+      <Button {...{ theme }} iconOnly tooltip={tooltip} label={t(bot.archivedAt ? "restoreBot" : "archiveBot")} icon={bot.archivedAt ? "ArchiveRestore" : "Archive"}
         disabled={pending} busy={pendingInput?.op === "archive" || pendingInput?.op === "restore"} onPress={() => void toggleArchived(bot)} />
-    </>}>
+    </View>}>
       <Button {...{ theme }} quiet label={t("cancel")} onPress={onClose} disabled={pending} />
       <Button {...{ theme }} primary label={t(pendingInput?.op === "update" || pendingInput?.op === "create" ? "savingBot" : bot ? "save" : "create")} onPress={() => void save()}
         busy={pending && pendingInput?.op !== "archive" && pendingInput?.op !== "restore"} disabled={pending || (!bot && !selectedHostAvailable)} />

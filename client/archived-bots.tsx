@@ -3,7 +3,7 @@ import { Pressable, View } from "react-native";
 import type { Bot } from "../shared/bots";
 import { useAssistantData, type AssistantData } from "./data";
 import { botOrderKey } from "./sidebar-order";
-import { Button, ModalText, Portrait, Status, row, useUiMetrics, type Theme } from "./ui";
+import { Button, ModalText, Portrait, Status, TextAction, row, useUiMetrics, type Theme } from "./ui";
 
 export function ArchivedBotsButton({ theme, t, bots, onPress }: {
   theme: Theme; t: AssistantData["t"]; bots: readonly Bot[]; onPress(): void;
@@ -21,9 +21,10 @@ export function ArchivedBotsButton({ theme, t, bots, onPress }: {
 export function ArchivedBots({ theme, bots, hostId, isUnavailable, onSettings, onClose }: {
   theme: Theme; bots: readonly Bot[]; hostId: string; isUnavailable(bot: Bot): boolean; onSettings(bot: Bot): void; onClose(): void;
 }) {
-  const { t, change, error, pending, pendingInput } = useAssistantData();
+  const { t, locale, change, error, pending, pendingInput } = useAssistantData();
   const toast = useToast();
   const { target } = useUiMetrics();
+  const dateFormat = new Intl.DateTimeFormat(locale, { dateStyle: "medium" });
   async function restore(bot: Bot) {
     const last = bots.length === 1;
     const result = await change({ op: "restore", id: bot.id, hostId: bot.hostId });
@@ -31,22 +32,33 @@ export function ArchivedBots({ theme, bots, hostId, isUnavailable, onSettings, o
     if (result.unresumedTaskCount) toast.error(t("restoredTasksFailed", { count: result.unresumedTaskCount }));
     if (last) onClose();
   }
-  return <View style={{ gap: 4 }}>
-    {bots.map((bot) => {
+  return <View>
+    {bots.map((bot, index) => {
       const unavailable = isUnavailable(bot);
       const restoring = pendingInput?.op === "restore" && pendingInput.id === bot.id && pendingInput.hostId === bot.hostId;
-      return <View key={botOrderKey(bot, hostId)} style={{ ...row, opacity: unavailable ? 0.45 : 1 }}>
-        <Pressable accessibilityRole="button" accessibilityLabel={bot.name + " · " + t(unavailable ? "offline" : "settings")}
+      const date = Date.parse(bot.archivedAt ?? "");
+      const archivedOn = Number.isFinite(date) ? t("botArchivedOn", { date: dateFormat.format(date) }) : t("archivedBots");
+      const detail = unavailable ? [bot.hostLabel, t("offline")].filter(Boolean).join(" · ") : archivedOn;
+      return <View key={botOrderKey(bot, hostId)} style={row}>
+        {index > 0 && <View pointerEvents="none" style={{ position: "absolute", top: 0, left: 54, right: 8,
+          height: 1, backgroundColor: theme.colors.border }} />}
+        <Pressable accessibilityRole="button" accessibilityLabel={[bot.name, detail, !unavailable && t("settings")].filter(Boolean).join(" · ")}
           disabled={unavailable} onPress={() => onSettings(bot)}
           style={({ hovered, pressed }: { hovered?: boolean; pressed: boolean }) => ({
-            ...row, flex: 1, minWidth: 0, gap: 12, minHeight: Math.max(44, target), paddingHorizontal: 8, borderRadius: 8,
+            ...row, flex: 1, minWidth: 0, gap: 12, minHeight: Math.max(64, target), paddingHorizontal: 8, paddingVertical: 8, borderRadius: 8,
             backgroundColor: hovered || pressed ? theme.colors.surface2 : "transparent",
           })}>
-          <Portrait bot={bot} size={30} />
-          <View style={{ flex: 1, minWidth: 0 }}><ModalText theme={theme} numberOfLines={1}>{bot.name}</ModalText></View>
+          <Portrait bot={bot} size={34} />
+          <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+            <ModalText theme={theme} strong numberOfLines={1}>{bot.name}</ModalText>
+            <ModalText theme={theme} size="caption" muted numberOfLines={1}>{detail}</ModalText>
+          </View>
         </Pressable>
-        <Button theme={theme} label={t("restoreBot")} accessibleLabel={bot.name + " · " + t("restoreBot")} icon="ArchiveRestore"
-          disabled={unavailable || pending} busy={restoring} onPress={() => void restore(bot)} />
+        {!unavailable && <View style={{ paddingHorizontal: 8 }}>
+          <TextAction theme={theme} label={t(restoring ? "restoringBot" : "restoreBot")}
+            accessibleLabel={bot.name + " · " + t(restoring ? "restoringBot" : "restoreBot")}
+            disabled={pending} busy={restoring} onPress={() => void restore(bot)} />
+        </View>}
       </View>;
     })}
     <Status theme={theme} text={error} />
