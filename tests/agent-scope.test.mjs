@@ -637,6 +637,82 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
       options: { sourceAgentId: receiver.id, messageId: started.taskId, activeTurnBehavior: "queue" } }]);
   });
 
+  await t.test("delegated Bot sessions", async (t) => {
+    const { bot } = await rpc({ op: "create", profile: { name: "Illustrator" } }, { paseo });
+    const store = createStore(join(root, ".."), false);
+    const botCwd = store.workspace(bot.id);
+    const workspaceId = "art-studio";
+    const source = { agentId: "editor", serverId: "self" };
+    const directory = join(root, "..", "delegations");
+    await mkdir(directory, { recursive: true });
+    async function delegation(id, createdAt) {
+      const taskId = randomUUID();
+      await writeFile(join(directory, taskId + ".json"), JSON.stringify({
+        taskId, agentId: id, botId: bot.id, cwd: botCwd, workspaceId, source,
+        phase: "completed", result: "Done", delivery: "accepted",
+      }));
+      return { id, createdAt, cwd: botCwd, workspaceId, background: false,
+        metadata: { [DELEGATION_TASK_KEY]: taskId, [DELEGATION_BOT_KEY]: bot.id },
+        labels: { "paseo.parent-agent-id": source.agentId, "paseo.parent-server-id": source.serverId } };
+    }
+    const first = await delegation("cover", "2026-12-03T00:00:00Z");
+    const second = await delegation("icon", "2026-12-14T00:00:00Z");
+    const forged = { ...first, id: "unregistered", createdAt: "2026-12-01T00:00:00Z" };
+    const sessions = [second, forged, first];
+    const scoped = { ...paseo,
+      agents: {
+        list: async () => ({ entries: sessions.map((agent) => ({ agent })) }),
+        ref: (id) => ({ ...paseo.agents.ref(id), address: { serverId: "self" },
+          refresh: async () => ({ agent: sessions.find((agent) => agent.id === id) }) }),
+      },
+      workspaces: { ...paseo.workspaces,
+        create: async () => ({ id: workspaceId, agents: { create: async ({ agentId }) => ({
+          id: agentId, address: { serverId: "self" },
+        }) } }),
+        ref: () => ({ id: workspaceId, refresh: async () => ({
+          background: true, title: "Bot", projectRootPath: root, workspaceDirectory: botCwd,
+        }) }) },
+    };
+    const listed = async () => (await rpc({ op: "list" }, { paseo })).bots.find(({ id }) => id === bot.id);
+
+    await t.test("the sidebar opens an existing child without taking it over as the main chat", async () => {
+      const select = async () => (await rpc({ op: "open", id: bot.id }, { paseo: scoped })).agent?.id;
+      assert.equal(await select(), first.id);
+      assert.equal((await store.get(bot.id)).agentId, null);
+      const main = { id: "main-art", cwd: botCwd, workspaceId, metadata: { "personal-assistants.bot-id": bot.id } };
+      await store.bind(bot.id, main.id, true, workspaceId);
+      assert.equal(await select(), first.id);
+      sessions.push(main);
+      assert.equal(await select(), main.id);
+      main.archivedAt = "2026-12-14T01:00:00Z";
+      assert.equal(await select(), first.id);
+      assert.equal(await select(), first.id);
+      sessions[2] = { ...first, archivedAt: "2026-12-14T02:00:00Z" };
+      assert.equal(await select(), second.id);
+      assert.equal((await store.get(bot.id)).agentId, main.id);
+    });
+
+    await t.test("only verified child turns count, until the last turn ends or closes", async () => {
+      const hookAgent = ({ id, cwd, workspaceId, metadata }) => ({
+        id, cwd, workspaceId, metadata, background: false, parentAgentId: source.agentId,
+      });
+      const a = hookAgent(first);
+      const b = hookAgent(second);
+      await turnBefore({ agent: hookAgent(forged), turnId: "other" });
+      assert.equal((await listed()).running, false);
+      await turnBefore({ agent: a, turnId: "cover-turn" });
+      assert.equal((await listed()).running, true);
+      await turnBefore({ agent: b, turnId: "icon-turn" });
+      await closeAfter({ agent: a });
+      assert.equal((await listed()).running, true);
+      await turnAfter({ agent: b, turnId: "previous", outcome: { kind: "completed" } }, { paseo });
+      assert.equal((await listed()).running, true);
+      await turnAfter({ agent: b, turnId: "icon-turn", outcome: { kind: "completed" } }, { paseo });
+      assert.equal((await listed()).running, false);
+      assert.equal((await listed()).unread, undefined);
+    });
+  });
+
   await t.test("reopening a registered Bot chat retires its detached delegation identity and refreshes its tools", async () => {
     const { bot: target } = await rpc({ op: "create", profile: { name: "Handoff verifier" } }, { paseo });
     const taskId = "a30a9632-b387-431e-90a4-3f778e7897f4";

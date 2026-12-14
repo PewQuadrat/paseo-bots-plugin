@@ -3,6 +3,7 @@ import { useAgent, useComposers, useHosts, type AgentRef, type PluginComposer, t
 import { Icon, Modal, ScrollView } from "@getpaseo/plugin/client/ui";
 import { AccessibilityInfo, ActivityIndicator, Animated, Easing, Platform, Pressable, Text, View, useWindowDimensions, type GestureResponderEvent, type ViewStyle } from "react-native";
 import { BOT_HOST_METADATA_KEY, BOT_METADATA_KEY, type Bot, type ReviewScope } from "../shared/bots";
+import { DELEGATION_BOT_KEY } from "../shared/delegation";
 import { sidebarOrder, useAssistantChanges, useAssistantData, useAssistantList, useSidebarOrder, type AssistantData } from "./data";
 import { botOrderKey, sortSidebarBots } from "./sidebar-order";
 import { clearSuspendedMailEvent, subscribeMailEventResume } from "./event-tasks";
@@ -290,7 +291,7 @@ export function AssistantSidebar({ theme, host, layout, openScreen, reviewScopes
   const { fontFamily, fontSize, target, inset } = useUiMetrics();
   const [focusedComposer] = useComposers({ focused: true });
   const focusedAgentKey = useSyncExternalStore(subscribeToAgentFocus, readFocusedAgentKey, () => undefined);
-  const activeBotId = focusedComposer?.agent.metadata[BOT_METADATA_KEY];
+  const activeBotId = focusedComposer?.agent.metadata[BOT_METADATA_KEY] ?? focusedComposer?.agent.metadata[DELEGATION_BOT_KEY];
   const activeHostId = focusedComposer?.agent.metadata[BOT_HOST_METADATA_KEY] ?? host.id;
   const latestOpen = useRef(0);
   const childDismiss = useRef<(() => void) | null>(null);

@@ -641,23 +641,29 @@ export default function contribute(server: PluginServerContext) {
     }
   }
 
-  async function reuseBotChat(paseo: Paseo, bot: Assistant, cwd: string) {
+  async function reuseBotChat(paseo: Paseo, bot: Assistant, cwd: string, purpose: "sidebar" | "main" = "main") {
     const store = await ready;
     const strictChat = (await store.readMcp(bot.id)).revision !== 0;
     const projectRoot = join(await dataPath, "bots");
+    const eligible = (agent: ListedAgent) => {
+      if (agent.id === bot.agentId || agent.cwd !== cwd || !foregroundDelegationSource(agent)) return false;
+      if (purpose === "sidebar" && agent.metadata?.[DELEGATION_BOT_KEY] === bot.id) return true;
+      if (strictChat && (hasDelegationMarkers(agent) || !isVerifiedSecondaryChat(bot, agent))) return false;
+      return isBotMember(store, bot, agent);
+    };
     const candidates = (await listWorkspaceAgents(paseo, cwd))
-      .filter((agent) => agent.id !== bot.agentId && foregroundDelegationSource(agent) && isBotMember(store, bot, agent) &&
-        (!strictChat || (!hasDelegationMarkers(agent) && isVerifiedSecondaryChat(bot, agent))))
+      .filter(eligible)
       // Match the host's default order for auto-opened workspace tabs.
       .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id));
     for (const candidate of candidates) {
       const handle = paseo.agents.ref(candidate.id);
       const active = (await handle.refresh())?.agent;
-      if (!active?.workspaceId || active.workspaceId !== candidate.workspaceId ||
-          !foregroundDelegationSource(active) || !isBotMember(store, bot, active)) continue;
-      if (strictChat && (!isVerifiedSecondaryChat(bot, active) || hasDelegationMarkers(active))) continue;
+      if (!active?.workspaceId || active.workspaceId !== candidate.workspaceId || !eligible(active)) continue;
       if (!isBotWorkspace(await paseo.workspaces.ref(active.workspaceId).refresh(), cwd, projectRoot)) continue;
       if (hasDelegationMarkers(active)) {
+        // Opening a linked child must keep its parent and result delivery intact.
+        if (purpose === "sidebar" && (await (await delegations).identity(active))?.botId === bot.id) return handle;
+        if (strictChat) continue;
         const retired = await archivedDelegation(paseo, store, bot, active);
         if (!retired) continue;
         assertChatIdle(active);
@@ -677,7 +683,7 @@ export default function contribute(server: PluginServerContext) {
     }
   }
 
-  async function open(paseo: Paseo, bot: Assistant) {
+  async function open(paseo: Paseo, bot: Assistant, purpose: "sidebar" | "main" = "main") {
     const store = await ready;
     const { cwd, existing, state, legacy, reusable, shared } = await chatState(paseo, bot);
     if (reusable && state && (hasDelegationMarkers(state) || await canReuseMain(bot, state))) {
@@ -694,7 +700,7 @@ export default function contribute(server: PluginServerContext) {
       throw new Error("ASSISTANT_BUSY");
     }
     if (!legacy || legacy.archivedAt) {
-      const successor = await reuseBotChat(paseo, bot, cwd);
+      const successor = await reuseBotChat(paseo, bot, cwd, purpose);
       if (successor) {
         if (bot.agentId) await clearReviewDrafts([bot.agentId]);
         return successor;
@@ -1589,7 +1595,7 @@ export default function contribute(server: PluginServerContext) {
             return { mcpServers: config.servers.map(mcpSettingsEntry), mcpStatus: await mcpChatStatus(paseo, bot, config) };
           }
           case "open": {
-            const handle = await open(paseo, bot).catch(async (error) => {
+            const handle = await open(paseo, bot, "sidebar").catch(async (error) => {
               const launchError = mcpLaunchError(error);
               if (launchError) throw new Error(launchError);
               if ((await store.readMcp(bot.id)).servers.some(({ enabled }) => enabled) &&
@@ -2883,7 +2889,6 @@ export default function contribute(server: PluginServerContext) {
       notify();
       return;
     }
-    if (agent.metadata?.[DELEGATION_TASK_KEY]) return;
     const store = await ready;
     const bot = await resolveBotForAgent(store, await store.list(), agent);
     if (!bot) return;
@@ -2950,12 +2955,16 @@ export default function contribute(server: PluginServerContext) {
       return;
     }
     if (typeof agent.metadata[EXTRACTOR_METADATA_KEY] === "string") return;
+    const tracked = botTurns.get(agent.id);
     if (agent.metadata[DELEGATION_TASK_KEY]) {
+      if (tracked && tracked.turnId === turnId) {
+        botTurns.delete(agent.id);
+        notify();
+      }
       void delegations.then((tasks) => tasks.finish(paseo, agent, turnId, outcome))
         .catch((error) => console.warn("Could not record Bot delegation outcome:", error));
       return;
     }
-    const tracked = botTurns.get(agent.id);
     if (tracked && tracked.turnId !== turnId) return;
     const store = await ready;
     const bot = await resolveBotForAgent(store, await store.list(), agent);
