@@ -86,6 +86,8 @@ Paseo Bots checks an online linked host's plugin list before requesting its Bots
 
 New standalone schedules start with the Bot’s provider, model, and thinking level. Review the prefilled values in their settings rows before saving. Use **Model configuration** to prefill the fields from another Profile or switch to **Custom configuration**. The information icon beside the field explains how Profile prefill works. The schedule stores the concrete values, so future changes to that Profile do not update the schedule. For a Bot using a Profile, check that the schedule has an explicit provider and model before saving. Existing legacy tasks can still be converted to independent manual runs. Choose **Agent default** to clear a saved schedule mode, or choose a specific mode to pass it on the next run.
 
+To verify delivery after a daemon restart, keep an unarchived Bot chat with saved history, restart the isolated daemon and let a separate schedule finish before reopening the chat. Check for one result per run after reopening twice. The plugin first appends directly. On Paseo 0.21.1, if the host reports the target as unknown, the plugin checks the stored chat and lists commands to load its runtime without sending a prompt. It checks the timeline again before retrying once. This depends on the host loading the session for command discovery. If the API is absent or loading fails, the report stays saved for recovery when the chat opens.
+
 ## 07 Event tasks and Hub
 
 | Feature | Problem it solves | Prompt for the Agent |
