@@ -9,7 +9,7 @@ import { eventTaskConfig, eventTrigger, type EventTask, type EventTaskConfig, ty
 import { agentChoices, providerLabel, useAgentProviders, useEventAgentChoice, useEventAgentOptions, type AgentChoice } from "./agent-options";
 import { AgentModelSelect, SelectField, Select as SharedSelect } from "./rnr/select";
 import { useAssistantData, type AssistantData } from "./data";
-import { ActionBar, Button, CollectionRow, Disclosure, FormCard, TextAction, ConfirmDelete, ErrorDescription, Field, FieldGroup, FieldRow, ReadField, Message, ModalDismiss, ModalLoading, ModalState, ModalText, Muted, useFieldLayout, useUiMetrics, wrapRow, type Theme } from "./ui";
+import { ActionBar, Button, CollectionRow, Disclosure, FormCard, TextAction, ConfirmDelete, ErrorDescription, Field, FieldGroup, FieldRow, ReadField, Message, ModalDismiss, ModalLoading, ModalState, ModalText, Muted, Tooltip, useFieldLayout, useUiMetrics, wrapRow, type Theme } from "./ui";
 
 type Trigger = EventTaskConfig["trigger"];
 type Props = { id: string; hostId?: string; theme: Theme; data: AssistantData };
@@ -347,7 +347,7 @@ export function EventConnectionSettings(props: Props & { taskId: string; onClose
       if (event.key !== " ") return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (!event.repeat) setHelp((open) => open ? undefined : "pinned");
+      if (!event.repeat) setHelp((open) => open === "pinned" ? undefined : "pinned");
     }
     button.addEventListener("keyup", space, true);
     stopHelpKey.current = () => button.removeEventListener("keyup", space, true);
@@ -397,7 +397,7 @@ export function EventConnectionSettings(props: Props & { taskId: string; onClose
     onHoverOut={() => setHelp((open) => open === "hover" ? undefined : open)}
     onFocus={() => setHelpFocused(true)}
     onBlur={() => { setHelpFocused(false); setHelp((open) => open === "pinned" ? undefined : open); }}
-    onPress={() => setHelp((open) => open ? undefined : "pinned")}
+    onPress={() => setHelp((open) => open === "pinned" ? undefined : "pinned")}
     style={({ pressed }) => ({
       width: target, height: target, alignItems: "center", justifyContent: "center", borderRadius: 8,
       backgroundColor: pressed || help ? theme.colors.surface2 : "transparent",
@@ -415,17 +415,14 @@ export function EventConnectionSettings(props: Props & { taskId: string; onClose
         onPress={() => void (tasks.isError ? tasks.refetch() : connection.refetch())} />}
     </ModalState>}
     {task && fields && <>
-      {help && <View ref={helpPanel} nativeID={helpId} testID="bot-event-connect-instructions"
-        style={{
-          position: "absolute", start: 0, top: 0, width: "100%", maxWidth: 360, zIndex: 2,
-          gap: 8, borderWidth: 1, borderColor: theme.colors.border, borderRadius: 8, backgroundColor: theme.colors.surface0, padding: 12,
-        }}>
-        <ModalText theme={theme} size="caption">{t(github ? (pr ? "eventGitHubPrSteps" : "eventGitHubIssueSteps") : "eventWebhookSteps")}</ModalText>
-        <ModalText theme={theme} size="caption">{github
+      {help && <Tooltip anchor={helpButton} panelRef={helpPanel} id={helpId} theme={theme}
+        pinned={help === "pinned"} nativeTop={0} testID="bot-event-connect-instructions">
+        <ModalText theme={theme} size="caption" wrap>{t(github ? (pr ? "eventGitHubPrSteps" : "eventGitHubIssueSteps") : "eventWebhookSteps")}</ModalText>
+        <ModalText theme={theme} size="caption" wrap>{github
           ? t(pr ? "eventGitHubPrTest" : "eventGitHubIssueTest", { repo: github.repository })
           : t("eventWebhookFirstTest")}</ModalText>
-        {fields.url.startsWith("http:") && <ModalText theme={theme} size="caption">{t("eventLocalProxy", { origin: fields.localOrigin })}</ModalText>}
-      </View>}
+        {fields.url.startsWith("http:") && <ModalText theme={theme} size="caption" wrap>{t("eventLocalProxy", { origin: fields.localOrigin })}</ModalText>}
+      </Tooltip>}
       <View testID="bot-event-connect-fields" style={{
         flexDirection: "row", flexWrap: "wrap", columnGap: 16, rowGap: 8, paddingVertical: 8, paddingHorizontal: 12,
         borderRadius: 8, backgroundColor: theme.colors.surface2,

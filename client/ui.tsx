@@ -139,53 +139,144 @@ export function Portrait({ bot, size = 36, reading, greeting }: {
   );
 }
 
-export function Button({ theme, label, onPress, icon, primary, danger, disabled, iconOnly, busy, quiet, outline, accessibleLabel, compact, matchField, fullWidth }: {
+export function Tooltip({ anchor, id, theme, children, panelRef, testID, compact, pinned, nativeTop }: {
+  anchor: RefObject<View | null>; id: string; theme: Theme; children: ReactNode;
+  panelRef?: RefObject<View | null>; testID?: string; compact?: boolean; pinned?: boolean; nativeTop?: number;
+}) {
+  const popup = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const panel = popup.current;
+    const trigger = anchor.current as unknown as HTMLElement | null;
+    if (!panel || !trigger) return;
+    const win = panel.ownerDocument.defaultView!;
+    // Use the browser's top layer so the sheet never measures the tooltip as scroll content.
+    panel.showPopover();
+    const position = () => {
+      const rect = trigger.getBoundingClientRect();
+      const { width, height } = panel.getBoundingClientRect();
+      const left = rect.left + (rect.width - width) / 2;
+      const above = rect.top - height - 6;
+      panel.style.left = Math.max(8, Math.min(left, win.innerWidth - width - 8)) + "px";
+      panel.style.top = Math.max(8, above >= 8 ? above : Math.min(rect.bottom + 6, win.innerHeight - height - 8)) + "px";
+    };
+    position();
+    win.addEventListener("scroll", position, true);
+    win.addEventListener("resize", position);
+    return () => {
+      win.removeEventListener("scroll", position, true);
+      win.removeEventListener("resize", position);
+      panel.hidePopover();
+    };
+  }, [anchor]);
+  const content = <View ref={panelRef} testID={testID} nativeID={id} role="tooltip"
+    style={{ gap: 8, borderRadius: 8, backgroundColor: theme.colors.surface0,
+      borderWidth: 1, borderColor: theme.colors.border,
+      paddingVertical: compact ? 5 : 10, paddingHorizontal: compact ? 8 : 12 }}>
+    {children}
+  </View>;
+  if (Platform.OS !== "web") return <View style={{ position: "absolute", top: nativeTop ?? "100%",
+    left: 0, width: "100%", maxWidth: 360, zIndex: 2 }}>{content}</View>;
+  return <div ref={popup} popover="manual" style={{ position: "fixed", inset: "auto", margin: 0, padding: 0,
+    border: 0, background: "transparent", width: "max-content", maxWidth: "min(360px, 100vw - 16px)",
+    maxHeight: "calc(100vh - 16px)", overflowY: "auto", pointerEvents: pinned ? "auto" : "none" }}>{content}</div>;
+}
+
+export function InfoLabel({ theme, label, help, compact }: {
+  theme: Theme; label: string; help: { label: string; text: string }; compact?: boolean;
+}) {
+  const anchor = useRef<View>(null);
+  const id = useId();
+  const { target } = useUiMetrics();
+  const [open, setOpen] = useState<"hover" | "pinned">();
+  const [focused, setFocused] = useState(false);
+  return <View style={{ ...row, gap: 4, zIndex: open ? 2 : undefined }}>
+    <ModalText theme={theme} strong size="caption">{label}</ModalText>
+    <Pressable ref={anchor} accessibilityRole="button" accessibilityLabel={help.label}
+      accessibilityState={{ expanded: !!open }} aria-controls={open ? id : undefined}
+      onHoverIn={() => setOpen((value) => value ?? "hover")}
+      onHoverOut={() => setOpen((value) => value === "hover" ? undefined : value)}
+      onFocus={() => setFocused(true)} onBlur={() => { setFocused(false); setOpen(undefined); }}
+      onPress={() => setOpen((value) => value === "pinned" ? undefined : "pinned")}
+      style={{ width: target, height: compact ? 24 : target, alignItems: "center", justifyContent: "center",
+        borderRadius: 8, borderWidth: 1, borderColor: focused ? theme.colors.accent : "transparent" }}>
+      <Icon name="Info" size={compact ? 14 : 16} color={theme.colors.foregroundMuted} />
+    </Pressable>
+    {open && <Tooltip {...{ anchor, id, theme }} pinned={open === "pinned"}>
+      <ModalText theme={theme} size="caption" wrap>{help.text}</ModalText>
+    </Tooltip>}
+  </View>;
+}
+
+export function Button({ theme, label, onPress, icon, primary, danger, disabled, iconOnly, tooltip, busy, quiet, outline, accessibleLabel, compact, matchField, fullWidth }: {
   theme: Theme; label: string; onPress(): void; icon?: string; primary?: boolean; danger?: boolean;
   disabled?: boolean; iconOnly?: boolean; busy?: boolean; quiet?: boolean; outline?: boolean; accessibleLabel?: string; compact?: boolean; matchField?: boolean; fullWidth?: boolean;
+  tooltip?: { hovered: string | null; setHovered(value: string | null): void };
 }) {
   const { colors } = theme;
   const { fontFamily, fontSize, target } = useUiMetrics();
   const size = matchField ? fieldMinHeight(target, fontSize) : compact ? Math.max(28, Math.ceil(fontSize * 1.4)) : target;
+  const buttonSize = tooltip && iconOnly ? Math.max(44, size) : size;
+  const insetHover = buttonSize > size;
+  const anchor = useRef<View>(null);
+  const tipId = useId();
   const [focused, setFocused] = useState(false);
+  const showTip = tooltip && Platform.OS === "web" && !busy && !disabled
+    && (tooltip.hovered === null ? focused : tooltip.hovered === tipId);
   const filled = primary && !danger;
   const tint = filled ? colors.accentForeground : danger ? colors.statusDanger
     : quiet || iconOnly ? colors.foregroundMuted : colors.foreground;
-  return (
+  const glyph = busy ? <ActivityIndicator size={14} color={tint} /> : icon && <Icon name={icon} size={16} color={tint} />;
+  return <>
     <RnrButton accessibilityLabel={accessibleLabel ?? label} accessibilityState={{ disabled: disabled || busy, busy }}
+      ref={anchor} onHoverIn={tooltip ? () => tooltip.setHovered(tipId) : undefined}
+      onHoverOut={tooltip ? () => tooltip.setHovered(null) : undefined}
       disabled={disabled || busy} hitSlop={compact ? 8 : undefined} onPress={onPress} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
       style={({ pressed, hovered }: PressableStateCallbackType & { hovered?: boolean }) => ({
         ...(fullWidth && { alignSelf: "stretch" as const, width: "100%" as const }),
-        maxWidth: "100%", minHeight: size, minWidth: size, paddingHorizontal: iconOnly ? 0 : compact ? 8 : 12,
-        backgroundColor: filled ? colors.accent : pressed || hovered ? colors.surface2 : iconOnly || quiet || outline ? "transparent" : colors.surface1,
+        maxWidth: "100%", minHeight: buttonSize, minWidth: buttonSize, paddingHorizontal: iconOnly ? 0 : compact ? 8 : 12,
+        backgroundColor: filled ? colors.accent : (pressed || hovered) && !insetHover ? colors.surface2 : iconOnly || quiet || outline ? "transparent" : colors.surface1,
         borderWidth: 1, borderRadius: 8,
         borderColor: focused && !primary ? colors.accent : danger && primary ? colors.statusDanger : iconOnly || quiet || filled ? "transparent" : outline ? colors.foregroundMuted : colors.border,
         opacity: disabled && !busy ? .5 : filled && (pressed || hovered) ? .86 : 1,
       })}>
-      {primary && focused && <View pointerEvents="none" aria-hidden style={{
-        position: "absolute", top: -4, bottom: -4, left: -4, right: -4,
-        borderWidth: 2, borderRadius: 11, borderColor: colors.foreground,
-      }} />}
-      {busy ? <ActivityIndicator size={14} color={tint} /> : icon && <Icon name={icon} size={16} color={tint} />}
-      {!iconOnly && <Text style={{ flexShrink: 1, textAlign: "center", ...(Platform.OS === "web" && { overflowWrap: "anywhere" as const }),
-        color: tint, fontWeight: primary ? "600" : "500", fontFamily,
-        fontSize: compact ? Math.max(10, fontSize - 2) : fontSize }}>{label}</Text>}
+      {insetHover ? ({ pressed, hovered }: PressableStateCallbackType & { hovered?: boolean }) => (
+        <View pointerEvents="none" style={{ width: size, height: size, borderRadius: 8, alignItems: "center", justifyContent: "center",
+          backgroundColor: hovered || pressed ? colors.surface2 : "transparent" }}>
+          {glyph}
+        </View>
+      ) : <>
+        {primary && focused && <View pointerEvents="none" aria-hidden style={{
+          position: "absolute", top: -4, bottom: -4, left: -4, right: -4,
+          borderWidth: 2, borderRadius: 11, borderColor: colors.foreground,
+        }} />}
+        {glyph}
+        {!iconOnly && <Text style={{ flexShrink: 1, textAlign: "center", ...(Platform.OS === "web" && { overflowWrap: "anywhere" as const }),
+          color: tint, fontWeight: primary ? "600" : "500", fontFamily,
+          fontSize: compact ? Math.max(10, fontSize - 2) : fontSize }}>{label}</Text>}
+      </>}
     </RnrButton>
-  );
+    {showTip && <Tooltip anchor={anchor} id={tipId} theme={theme} compact>
+      <ModalText theme={theme} size="caption">{label}</ModalText>
+    </Tooltip>}
+  </>;
 }
 
-export function TextAction({ theme, label, onPress, accessibleLabel, underline }: {
-  theme: Theme; label: string; onPress(): void; accessibleLabel?: string; underline?: boolean;
+export function TextAction({ theme, label, onPress, accessibleLabel, underline, disabled, busy }: {
+  theme: Theme; label: string; onPress(): void; accessibleLabel?: string; underline?: boolean; disabled?: boolean; busy?: boolean;
 }) {
   const { colors } = theme;
   const { target, fontFamily, fontSize } = useUiMetrics();
   const [focused, setFocused] = useState(false);
   return <RnrButton accessibilityLabel={accessibleLabel ?? label} onPress={onPress}
+    disabled={disabled || busy} accessibilityState={{ disabled: disabled || busy, busy }}
     onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
     style={({ pressed }: PressableStateCallbackType) => ({
-      minHeight: target, flexDirection: "column", alignItems: "stretch", justifyContent: "center", borderRadius: 2, flexShrink: 0,
-      opacity: pressed ? .7 : 1, ...(Platform.OS === "web" && { outlineColor: colors.accent }),
+      minHeight: target, flexDirection: busy ? "row" : "column", alignItems: busy ? "center" : "stretch",
+      justifyContent: "center", borderRadius: 2, flexShrink: 0,
+      opacity: disabled && !busy ? .5 : pressed ? .7 : 1, ...(Platform.OS === "web" && { outlineColor: colors.accent }),
     })}>
-    <Text style={{ color: colors.accent, fontFamily, fontSize, textDecorationLine: underline || focused ? "underline" : "none" }}>{label}</Text>
+    {busy && <ActivityIndicator size={14} color={colors.accent} />}
+    <Text style={{ color: busy ? colors.foregroundMuted : colors.accent, fontFamily, fontSize, textDecorationLine: underline || focused ? "underline" : "none" }}>{label}</Text>
   </RnrButton>;
 }
 

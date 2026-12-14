@@ -113,7 +113,7 @@ async function ownedTask(client: Daemon, owner: TaskOwner, id: string) {
   return record;
 }
 
-async function listOwned(client: Daemon, owner: TaskOwner) {
+async function listOwned(client: Pick<Daemon, "scheduleList">, owner: TaskOwner) {
   const { schedules } = checked(await client.scheduleList());
   return schedules.filter((schedule) => belongsTo(schedule, owner));
 }
@@ -433,6 +433,15 @@ export async function editTask(client: Daemon & Partial<Pick<Client, "scheduleLo
     const running = history && !history.error && history.runs.some(({ status }) => status === "running");
     return { ...task(schedule), ...(running && { running: true as const }) };
   }));
+}
+
+export async function activeTaskIds(client: Pick<Daemon, "scheduleList">, owner: TaskOwner) {
+  return (await listOwned(client, owner)).filter(({ status }) => status === "active").map(({ id }) => id);
+}
+
+export async function resumePausedTask(client: Pick<Daemon, "scheduleList" | "scheduleResume">, owner: TaskOwner, id: string) {
+  const schedule = (await listOwned(client, owner)).find((item) => item.id === id);
+  if (schedule?.status === "paused") checked(await client.scheduleResume({ id }));
 }
 
 export async function removeTasks(client: Daemon, owner: TaskOwner) {
