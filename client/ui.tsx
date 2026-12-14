@@ -169,7 +169,8 @@ export function Tooltip({ anchor, id, theme, children, panelRef, testID, compact
     };
   }, [anchor]);
   const content = <View ref={panelRef} testID={testID} nativeID={id} role="tooltip"
-    style={{ gap: 8, borderRadius: 8, backgroundColor: theme.colors.foreground,
+    style={{ gap: 8, borderRadius: 8, backgroundColor: theme.colors.surface0,
+      borderWidth: 1, borderColor: theme.colors.border,
       paddingVertical: compact ? 5 : 10, paddingHorizontal: compact ? 8 : 12 }}>
     {children}
   </View>;
@@ -201,7 +202,7 @@ export function InfoLabel({ theme, label, help, compact }: {
       <Icon name="Info" size={compact ? 14 : 16} color={theme.colors.foregroundMuted} />
     </Pressable>
     {open && <Tooltip {...{ anchor, id, theme }} pinned={open === "pinned"}>
-      <ModalText theme={theme} color={theme.colors.surface1} size="caption" wrap>{help.text}</ModalText>
+      <ModalText theme={theme} size="caption" wrap>{help.text}</ModalText>
     </Tooltip>}
   </View>;
 }
@@ -255,7 +256,7 @@ export function Button({ theme, label, onPress, icon, primary, danger, disabled,
       </>}
     </RnrButton>
     {showTip && <Tooltip anchor={anchor} id={tipId} theme={theme} compact>
-      <ModalText theme={theme} color={colors.surface1} size="caption">{label}</ModalText>
+      <ModalText theme={theme} size="caption">{label}</ModalText>
     </Tooltip>}
   </>;
 }

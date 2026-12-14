@@ -417,11 +417,11 @@ export function EventConnectionSettings(props: Props & { taskId: string; onClose
     {task && fields && <>
       {help && <Tooltip anchor={helpButton} panelRef={helpPanel} id={helpId} theme={theme}
         pinned={help === "pinned"} nativeTop={0} testID="bot-event-connect-instructions">
-        <ModalText theme={theme} color={theme.colors.surface1} size="caption" wrap>{t(github ? (pr ? "eventGitHubPrSteps" : "eventGitHubIssueSteps") : "eventWebhookSteps")}</ModalText>
-        <ModalText theme={theme} color={theme.colors.surface1} size="caption" wrap>{github
+        <ModalText theme={theme} size="caption" wrap>{t(github ? (pr ? "eventGitHubPrSteps" : "eventGitHubIssueSteps") : "eventWebhookSteps")}</ModalText>
+        <ModalText theme={theme} size="caption" wrap>{github
           ? t(pr ? "eventGitHubPrTest" : "eventGitHubIssueTest", { repo: github.repository })
           : t("eventWebhookFirstTest")}</ModalText>
-        {fields.url.startsWith("http:") && <ModalText theme={theme} color={theme.colors.surface1} size="caption" wrap>{t("eventLocalProxy", { origin: fields.localOrigin })}</ModalText>}
+        {fields.url.startsWith("http:") && <ModalText theme={theme} size="caption" wrap>{t("eventLocalProxy", { origin: fields.localOrigin })}</ModalText>}
       </Tooltip>}
       <View testID="bot-event-connect-fields" style={{
         flexDirection: "row", flexWrap: "wrap", columnGap: 16, rowGap: 8, paddingVertical: 8, paddingHorizontal: 12,
