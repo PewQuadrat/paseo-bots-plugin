@@ -201,25 +201,17 @@ export function CardTitle({ theme, icon, tone, children }: {
 export function NoticeCard({ theme, testID, title, icon = "Zap", tone, action, subtitle, children }: {
   theme: Theme; testID: string; title: string; icon?: string; tone?: string; action?: ReactNode; subtitle?: string; children?: ReactNode;
 }) {
-  const { fontSize, inset } = useUiMetrics();
+  const { inset } = useUiMetrics();
   const [narrow, setNarrow] = useState(inset === 16);
-  const subtitleHeight = Math.ceil(fontSize * 1.5);
   return <Card testID={testID} accessibilityLiveRegion="polite" onLayout={({ nativeEvent }) => setNarrow(nativeEvent.layout.width < 440)} style={{
     gap: 8, borderRadius: 12, borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface0, padding: narrow ? 12 : 16,
   }}>
-    <View style={{ ...wrapRow, columnGap: 12, rowGap: 8 }}>
-      <View testID={testID + "-title"} style={{
-        flexDirection: "column", flexGrow: 1, flexShrink: 1, minWidth: 0, maxWidth: "100%",
-        ...(subtitle && { paddingBottom: subtitleHeight + 4, position: "relative" }),
-      }}>
-        <CardTitle {...{ theme, icon, tone }}>{title}</CardTitle>
-        {subtitle && <View style={{ position: "absolute", start: 0, end: 0, bottom: 0 }}>
-          <ModalText theme={theme} muted numberOfLines={1}>{subtitle}</ModalText>
-        </View>}
-      </View>
-      {action && <View testID={testID + "-action"} style={{ flexShrink: 0, maxWidth: "100%", marginStart: "auto" }}>{action}</View>}
+    <View testID={testID + "-title"} style={{ gap: 4 }}>
+      <CardTitle {...{ theme, icon, tone }}>{title}</CardTitle>
+      {subtitle && <ModalText theme={theme} muted numberOfLines={1}>{subtitle}</ModalText>}
     </View>
     {children && <View testID={testID + "-body"} style={{ gap: 4 }}>{children}</View>}
+    {action && <ActionBar testID={testID + "-action"}>{action}</ActionBar>}
   </Card>;
 }
 
@@ -332,11 +324,11 @@ export function SettingsCard({ theme, testID, children }: { theme: Theme; testID
   </Card>;
 }
 
-export function ActionBar({ leading, children }: { leading?: ReactNode; children: ReactNode }) {
+export function ActionBar({ testID, leading, children }: { testID?: string; leading?: ReactNode; children: ReactNode }) {
   return <CardFooter style={{ ...wrapRow,
     justifyContent: leading ? "space-between" : "flex-end", paddingTop: 8 }}>
     {leading && <View style={{ ...wrapRow, maxWidth: "100%" }}>{leading}</View>}
-    <View style={{ ...wrapRow, justifyContent: "flex-end", maxWidth: "100%", marginStart: "auto" }}>{children}</View>
+    {children && <View testID={testID} style={{ ...wrapRow, justifyContent: "flex-end", maxWidth: "100%", marginStart: "auto" }}>{children}</View>}
   </CardFooter>;
 }
 

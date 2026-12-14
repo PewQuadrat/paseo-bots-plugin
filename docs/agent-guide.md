@@ -101,6 +101,8 @@ To verify delivery after a daemon restart, keep an unarchived Bot chat with save
 
 Event settings and mail confirmation cards accept a host Profile or an individual provider and model. A Profile used by an event must specify a model. The worker resolves its current host settings before each fresh run. The Agent permission mode is optional even when the host lists available modes. Leave it at **Agent default** to let the Agent choose its default at launch. After confirmation, the chat shows a receipt with **View task** even when tool details are collapsed. Mail authorization, review settings, and confirmation cards follow their own rules.
 
+On wide and narrow screens, verify that task receipts and chat notices use the full card width for content. Check that the footer shows the run time on the left and actions such as **View run** on the right. They should align vertically when they fit on one row. Hide the footer when both are absent.
+
 The Bot list shows an event as active while its run starts or executes. Once the worker saves the result, the run stops contributing to the Bot's running status. Other active runs still contribute.
 
 The worker retries delayed result delivery. If the original chat is archived or unavailable and the receipt is missing, the worker uses the Bot's current main chat. Until a main chat can receive the receipt, the worker retains the result. A retry uses the same receipt ID and keeps any receipt already present in the original timeline.
