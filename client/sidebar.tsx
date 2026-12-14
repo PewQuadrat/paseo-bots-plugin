@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
 import { useAgent, useComposers, useHosts, type AgentRef, type PluginComposer, type PluginSidebarItemProps } from "@getpaseo/plugin/client";
-import { Icon, Modal } from "@getpaseo/plugin/client/ui";
-import { AccessibilityInfo, ActivityIndicator, Animated, Easing, Platform, Pressable, Text, View, useWindowDimensions, type GestureResponderEvent } from "react-native";
+import { Icon, Modal, ScrollView } from "@getpaseo/plugin/client/ui";
+import { AccessibilityInfo, ActivityIndicator, Animated, Easing, Platform, Pressable, Text, View, useWindowDimensions, type GestureResponderEvent, type ViewStyle } from "react-native";
 import { BOT_HOST_METADATA_KEY, BOT_METADATA_KEY, type Bot, type ReviewScope } from "../shared/bots";
 import { sidebarOrder, useAssistantChanges, useAssistantData, useAssistantList, useSidebarOrder, type AssistantData } from "./data";
 import { botOrderKey, sortSidebarBots } from "./sidebar-order";
@@ -494,7 +494,7 @@ export function AssistantSidebar({ theme, host, layout, openScreen, reviewScopes
         if (childDismiss.current) childDismiss.current();
         else { clearSuspendedMailEvent(settings.hostId, settings.id); setSettings(null); }
       }}>
-      <Modal.Content contentContainerStyle={{ paddingHorizontal: inset, paddingVertical: 20 }}>
+      <SettingsContent inset={inset}>
         <ModalDismiss.Provider value={childDismiss}>
           <AssistantSettings key={settings.id ?? "new"} id={settings.id} live={live} theme={theme}
             hostId={settings.hostId} hosts={hosts} reachableHostIds={reachable} registeredHostIds={registered}
@@ -502,7 +502,19 @@ export function AssistantSidebar({ theme, host, layout, openScreen, reviewScopes
             onSuspend={() => setSettings(null)}
             onClose={() => { clearSuspendedMailEvent(settings.hostId, settings.id); setSettings(null); }} />
         </ModalDismiss.Provider>
-      </Modal.Content>
+      </SettingsContent>
     </Modal>}
   </>;
+}
+
+function SettingsContent({ inset, children }: { inset: number; children: ReactNode }) {
+  const padding = { paddingHorizontal: inset, paddingVertical: 20 };
+  if (Platform.OS !== "web") return <Modal.Content contentContainerStyle={padding}>{children}</Modal.Content>;
+  // Keep wheel scrolling and layout on the same whole-pixel bottom boundary.
+  const maxHeight = "round(down, 100%, 1px)" as unknown as ViewStyle["maxHeight"];
+  return <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0 }}>
+    <ScrollView style={{ maxHeight }} contentContainerStyle={padding} keyboardShouldPersistTaps="handled">
+      {children}
+    </ScrollView>
+  </Modal.Content>;
 }
