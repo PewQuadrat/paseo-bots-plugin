@@ -130,7 +130,10 @@ test("a rejected task creation is retried under the same key and then reported a
   assert.deepEqual(attempts[0], attempts[1]);
   assert.equal(reports.length, 1);
   assert.match(reports[0].text, /The target workspace is gone/);
-  assert.equal((await tasks.status(reports[0].options.messageId, source)).phase, "failed");
+  const taskId = reports[0].options.messageId;
+  assert.equal((await tasks.status(taskId, source)).phase, "failed");
+  await assert.rejects(tasks.resumeStart(paseo, source, taskId), /BOT_DELEGATION_START_FAILED/);
+  assert.equal(attempts.length, 2);
 });
 
 test("an unconfirmed creation returns a stable run to check later instead of claiming it started", async (t) => {
@@ -164,4 +167,30 @@ test("an unconfirmed creation returns a stable run to check later instead of cla
   assert.equal(confirmed.status, "started");
   assert.equal(confirmed.agentId, pending.agentId);
   assert.equal(attempts.length, 1);
+});
+
+test("initial creation still returns the task ID when confirmation finds the child already archived", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "bot-delegation-confirm-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = { serverId: "host", agentId: "source" };
+  let child;
+  const paseo = {
+    workspaces: { ref: () => ({ agents: { create: async ({ agentId, metadata }) => {
+      child = { id: agentId, metadata, workspaceId: "workspace", cwd: "/target", parentAgentId: source.agentId,
+        archivedAt: "2026-12-01T00:00:00Z" };
+      throw new Error("creation response lost");
+    } } }) },
+    agents: { ref: (id) => ({
+      refresh: async () => ({ agent: id === source.agentId ? { id } : child }),
+      send: async () => {},
+      timeline: { refetch: async () => ({ entries: [], hasOlder: false }) },
+    }) },
+  };
+  const tasks = createDelegations(root, () => false);
+  const initial = await tasks.start(paseo, { source, botId: "b", targetName: "Bot B", cwd: "/target",
+    workspaceId: "workspace", config: { provider: "codex/chosen" }, prompt: "Review the appendix." });
+  assert.equal(initial.status, "started");
+  assert.equal(initial.taskId, child.metadata[DELEGATION_TASK_KEY]);
+  assert.equal((await tasks.status(initial.taskId, source)).phase, "canceled");
+  await assert.rejects(tasks.resumeStart(paseo, source, initial.taskId), /BOT_DELEGATION_ALREADY_FINISHED/);
 });
