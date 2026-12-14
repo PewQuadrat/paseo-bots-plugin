@@ -11,7 +11,7 @@ import { EventTaskEditor, useEventTasks } from "./event-tasks";
 import { SchedulePermissionSettings } from "./schedule-agent";
 import { messages } from "./strings";
 import { Card } from "./rnr/card";
-import { Button, CardTitle, Message, ModalLoading, ModalDismiss, ModalText, UiMetrics, useUiMetrics, wrapRow } from "./ui";
+import { ActionBar, Button, CardTitle, Message, ModalLoading, ModalDismiss, ModalText, UiMetrics, useUiMetrics, wrapRow } from "./ui";
 
 type Props = PluginTimelineItemProps<z.infer<typeof scheduledResult>> & {
   openScreen: PluginClientContext["openScreen"];
@@ -44,28 +44,24 @@ function ResultCard({ theme, data, divider, actions, children }: {
   return <Card testID={testID} accessibilityLiveRegion={eventTaskId ? "polite" : undefined}
     onLayout={({ nativeEvent }) => setWide(nativeEvent.layout.width >= 440)}
     style={{ borderRadius: 12, borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface0, padding: wide ? 16 : 12 }}>
-    <View style={{ ...wrapRow, columnGap: 12, rowGap: 4 }}>
-      <View testID={testID && testID + "-title"}
-        style={{ ...wrapRow, minWidth: 0, maxWidth: "100%", columnGap: 12, rowGap: 4 }}>
-        <View style={{ minWidth: 0, flexShrink: 1 }}>
-          <CardTitle theme={theme} icon={state === "completed" ? "CircleCheck" : state === "permission" ? "CircleAlert" : "CircleX"} tone={color}>
-            {data.name || t(eventTaskId ? "eventTaskResult" : "scheduleResult")}
-          </CardTitle>
-        </View>
-        <ModalText theme={theme} strong color={color}>{t(status)}</ModalText>
+    <View testID={testID && testID + "-title"}
+      style={{ ...wrapRow, minWidth: 0, maxWidth: "100%", columnGap: 12, rowGap: 4 }}>
+      <View style={{ minWidth: 0, flexShrink: 1 }}>
+        <CardTitle theme={theme} icon={state === "completed" ? "CircleCheck" : state === "permission" ? "CircleAlert" : "CircleX"} tone={color}>
+          {data.name || t(eventTaskId ? "eventTaskResult" : "scheduleResult")}
+        </CardTitle>
       </View>
-      {time && <View style={{ marginStart: "auto" }}><ModalText theme={theme} muted size="caption">{time}</ModalText></View>}
+      <ModalText theme={theme} strong color={color}>{t(status)}</ModalText>
     </View>
-    {(children || actions || hub) && <View style={{ marginTop: 12, ...(wide && { ...wrapRow, alignItems: "flex-end" }), gap: 12 }}>
+    {children && <View testID={testID && testID + "-body"} style={{ marginTop: 12, gap: 4, paddingTop: divider }}>
       {divider && <View role="separator"
         style={{ position: "absolute", top: 0, start: 0, end: 0, borderTopWidth: 1, borderTopColor: theme.colors.border }} />}
-      {children && <View testID={testID && testID + "-body"}
-        style={{ gap: 4, minWidth: 0, paddingTop: divider, ...(wide && { flexBasis: 220, flexGrow: 1, flexShrink: 1 }) }}>
-        {children}
-      </View>}
-      {(actions || hub) && <View testID={testID && testID + "-action"}
-        style={{ ...wrapRow, justifyContent: "flex-end", maxWidth: "100%", alignSelf: "flex-end", marginStart: "auto" }}>{actions}{hub}</View>}
+      {children}
     </View>}
+    {(time || actions || hub) && <ActionBar testID={testID && testID + "-action"}
+      leading={time && <ModalText theme={theme} muted size="caption">{time}</ModalText>}>
+      {(actions || hub) && <>{actions}{hub}</>}
+    </ActionBar>}
   </Card>;
 }
 
