@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createScheduleReportStore, readScheduleReportText, restoreScheduleTimeline } from "../server/schedule-reports.ts";
+import { appendScheduleReport, createScheduleReportStore, readScheduleReportText, restoreScheduleTimeline } from "../server/schedule-reports.ts";
 
 const assistant = (text, turnId = "run") => ({ turnId, item: { type: "assistant_message", text } });
 const tool = { turnId: "run", item: { type: "tool_call" } };
@@ -90,9 +90,64 @@ test("saved reports survive a new plugin instance and only missing timeline rows
     },
     async append(item) { current.push({ item }); },
   };
-  await restoreScheduleTimeline(timeline, saved);
-  await restoreScheduleTimeline(timeline, saved);
+  await restoreScheduleTimeline({ timeline }, saved);
+  await restoreScheduleTimeline({ timeline }, saved);
   assert.deepEqual(current, [{
     item: { type: "plugin", kind: "bot-schedule-result", version: 1, id: "schedule:second", data: reports[1].data },
   }]);
+});
+
+for (const provider of ["opencode", "unknown-provider"]) {
+  test("restores a saved report once when the target runtime is unloaded: " + provider, async () => {
+    const report = { id: "schedule:run", agentId: "chat", at: "2026-12-14T01:00:00Z",
+      data: { name: "Weekly", state: "completed", text: "Done" } };
+    const entries = [];
+    let loaded = false;
+    const timeline = {
+      async refetch() { return { entries }; },
+      async append(item) {
+        if (!loaded) throw new Error("Request failed: Unknown agent 'chat' requestType=agent.timeline.append.request code=handler_error");
+        entries.push({ item });
+      },
+    };
+    const agent = {
+      id: "chat", timeline,
+      async refresh() { return { agent: { id: "chat", provider, archivedAt: null } }; },
+      async commands() { loaded = true; return { commands: [] }; },
+    };
+    await restoreScheduleTimeline(agent, [report]);
+    await restoreScheduleTimeline(agent, [report]);
+    assert.deepEqual(entries.map(({ item }) => item.id), [report.id]);
+  });
+}
+
+test("a report delivered during runtime recovery is not appended twice", async () => {
+  const report = { id: "schedule:run", agentId: "chat", data: { state: "completed", text: "Done" } };
+  const entries = [];
+  await appendScheduleReport({
+    id: "chat",
+    timeline: {
+      async append(item) {
+        if (!entries.length) throw new Error("Unknown agent 'chat'");
+        entries.push({ item });
+      },
+      async refetch() { return { entries }; },
+    },
+    async refresh() { return { agent: { id: "chat" } }; },
+    async commands() { entries.push({ item: { type: "plugin", kind: "bot-schedule-result", ...report } }); },
+  }, report);
+  assert.equal(entries.length, 1);
+});
+
+test("archived targets and unrelated append failures keep the original error", async () => {
+  for (const [archivedAt, message] of [["2026-12-12", "Unknown agent 'chat'"], [null, "Permission denied"]]) {
+    const error = new Error(message);
+    const agent = {
+      id: "chat",
+      timeline: { async append() { throw error; } },
+      async refresh() { return { agent: { id: "chat", archivedAt } }; },
+      async commands() { throw new Error("Unexpected command discovery"); },
+    };
+    await assert.rejects(appendScheduleReport(agent, { id: "schedule:run", agentId: "chat" }), error);
+  }
 });

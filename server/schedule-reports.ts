@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import type { PaseoAgentTimelineHandle } from "@getpaseo/client";
+import type { PaseoAgentHandle, PaseoAgentTimelineHandle } from "@getpaseo/client";
 import type { z } from "zod";
 import { SCHEDULE_RESULT_KIND, type scheduledResult } from "../shared/bots.ts";
 import { missingTimelineItems } from "./timeline.ts";
@@ -23,14 +23,30 @@ export function createScheduleReportStore(root: string) {
   };
 }
 
-export function appendScheduleReport(timeline: ReportTimeline, report: ScheduleReport) {
-  return timeline.append({ type: "plugin", kind: SCHEDULE_RESULT_KIND, version: 1, id: report.id, data: report.data });
+export async function appendScheduleReport(agent: PaseoAgentHandle, report: ScheduleReport) {
+  const append = () => agent.timeline.append({
+    type: "plugin", kind: SCHEDULE_RESULT_KIND, version: 1, id: report.id, data: report.data,
+  });
+  try {
+    await append();
+  } catch (error) {
+    if (!(error instanceof Error) || !report.id.startsWith("schedule:") || report.agentId !== agent.id) throw error;
+    const message = error.message.replace(/^Request failed: /, "");
+    const unknown = "Unknown agent '" + agent.id + "'";
+    if (message !== unknown && !message.startsWith(unknown + " requestType=agent.timeline.append.request")) throw error;
+    const target = (await agent.refresh())?.agent;
+    if (!target || target.archivedAt || typeof agent.commands !== "function") throw error;
+    // On Paseo 0.21.1 listing commands loads a stored agent without interrupting a live turn.
+    await agent.commands();
+    const [missing] = await missingTimelineItems(agent.timeline, SCHEDULE_RESULT_KIND, [report]);
+    if (missing) await append();
+  }
 }
 
-export async function restoreScheduleTimeline(timeline: ReportTimeline, reports: ScheduleReport[]) {
-  const missing = await missingTimelineItems(timeline, SCHEDULE_RESULT_KIND, reports);
+export async function restoreScheduleTimeline(agent: PaseoAgentHandle, reports: ScheduleReport[]) {
+  const missing = await missingTimelineItems(agent.timeline, SCHEDULE_RESULT_KIND, reports);
   for (const report of missing.sort((a, b) => a.at.localeCompare(b.at))) {
-    await appendScheduleReport(timeline, report);
+    await appendScheduleReport(agent, report);
   }
 }
 

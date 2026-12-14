@@ -2588,7 +2588,7 @@ export default function contribute(server: PluginServerContext) {
           await store.write(botId, saved);
         }
       }
-      await restoreScheduleTimeline(agent.timeline, saved.filter(({ agentId, eventTargetUnavailable }) =>
+      await restoreScheduleTimeline(agent, saved.filter(({ agentId, eventTargetUnavailable }) =>
         agentId === agent.id && !eventTargetUnavailable));
       if (unreadLaunchFailure && await (await ready).recordResult(bot.id, agent.id, true)) notify();
     }).catch((error) => console.warn("Could not restore scheduled reports", agent.id, error));
@@ -2657,12 +2657,12 @@ export default function contribute(server: PluginServerContext) {
       const bot = (await store.list()).find((item) => item.id === run.botId);
       const agentId = event?.agentId ?? bot?.agentId;
       if (!bot || !agentId) return;
-      const timeline = paseo.agents.ref(agentId).timeline;
+      const agent = paseo.agents.ref(agentId);
       const reports = await reportStore;
       const saved = await reports.read(bot.id);
       const id = event?.id ?? "schedule:" + run.runId;
       if (saved.some((item) => item.id === id)) {
-        await restoreScheduleTimeline(timeline, saved.filter((item) => item.id === id && item.agentId === agentId));
+        await restoreScheduleTimeline(agent, saved.filter((item) => item.id === id && item.agentId === agentId));
         return;
       }
       const { scheduleId } = run;
@@ -2682,9 +2682,7 @@ export default function contribute(server: PluginServerContext) {
           ...(runAgentId && { runAgentId }), ...(startedAt && { startedAt }),
           ...(scheduleId && { botId: bot.id, scheduleId }) } };
       await reports.write(bot.id, [...saved, report]);
-      const page = await timeline.refetch({ direction: "tail", limit: 1 });
-      if (page.error) throw new Error(page.error);
-      await appendScheduleReport(timeline, report);
+      await appendScheduleReport(agent, report);
       if (await store.recordResult(bot.id, agentId, state === "failed", state === "permission" ? true : undefined)) notify();
     });
   }
@@ -2742,7 +2740,7 @@ export default function contribute(server: PluginServerContext) {
                 report = { id, agentId, at: report.at, data: report.data };
                 await save(report);
               }
-              if (missing) await appendScheduleReport(chat.timeline, report);
+              if (missing) await appendScheduleReport(chat, report);
               delivered = true;
             }
           }
