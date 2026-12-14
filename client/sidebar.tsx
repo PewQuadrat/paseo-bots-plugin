@@ -14,7 +14,6 @@ import { BotShortcutHandlers, readFocusedAgentKey, subscribeToAgentFocus, type S
 import { Button, ModalDismiss, Muted, Portrait, Status, row, useUiMetrics, type Theme } from "./ui";
 
 const BOT_COLUMN_GAP = 6;
-const MIN_BOT_TILE_WIDTH = 80;
 const BOT_DRAG_HOLD_MS = 250;
 
 type BotTile = { key: string; bot: Bot; entering: boolean; leaving: boolean };
@@ -340,10 +339,14 @@ export function AssistantSidebar({ theme, host, layout, openScreen, reviewScopes
   const settingsBot = settings?.id ? allBots.find((bot) => bot.id === settings.id && bot.hostId === settings.hostId) : undefined;
   const settingsHostLabel = settingsBot && (hosts.find(({ serverId }) => serverId === settingsBot.hostId)?.label || settingsBot.hostLabel);
   const { width } = useWindowDimensions();
+  const sidebarMargin = layout.compact ? 0 : 8;
   const touchLayout = layout.compact || width < 500 || layout.platform !== "web" ||
     browser.matchMedia?.("(hover: none) and (pointer: coarse)").matches === true;
-  const columns = Math.max(1, Math.floor((gridWidth + BOT_COLUMN_GAP) / (MIN_BOT_TILE_WIDTH + BOT_COLUMN_GAP)));
-  const tileWidth = gridWidth ? Math.floor((gridWidth - (columns - 1) * BOT_COLUMN_GAP) / columns) : "100%";
+  const minTileWidth = layout.compact ? 80 : 70;
+  const columns = Math.max(1, Math.floor((gridWidth + BOT_COLUMN_GAP) / (minTileWidth + BOT_COLUMN_GAP)));
+  const availableWidth = Math.floor(gridWidth) - (columns - 1) * BOT_COLUMN_GAP;
+  const tileWidth = Math.floor(availableWidth / columns);
+  const extraPixels = availableWidth % columns;
   const findBotByAgent = (key: string | undefined) => key ? allBots.find((bot) =>
     bot.agentId && JSON.stringify([bot.hostId ?? host.id, bot.agentId]) === key) : undefined;
   const activeBot = findBotByAgent(focusedAgentKey) ??
@@ -431,8 +434,8 @@ export function AssistantSidebar({ theme, host, layout, openScreen, reviewScopes
       <AcknowledgeBotResult botId={activeBot.id} agentId={unreadAgentId} resultId={activeBot.unread.id}
         hostId={activeBot.hostId} focused={focusedComposer} call={data.call} />}
     <View style={{ marginTop: 8, paddingTop: 4, paddingBottom: 8, borderTopWidth: 1, borderTopColor: theme.colors.border }}>
-      <View style={{ ...row, justifyContent: "space-between", marginHorizontal: 8,
-        minHeight: Math.max(36, target), paddingLeft: 8, paddingRight: 4, marginBottom: 4 }}>
+      <View style={{ ...row, justifyContent: "space-between", marginHorizontal: sidebarMargin,
+        minHeight: Math.max(36, target), paddingLeft: 8, marginBottom: 4 }}>
         <Text style={{ flex: 1, color: theme.colors.foregroundMuted, fontFamily, fontSize: Math.round(fontSize * 12 / 14), fontWeight: "400" }}>{t("assistants")}</Text>
         {archivedBots.length > 0 && <ArchivedBotsButton {...{ theme, t }} bots={archivedBots} onPress={() => setArchiveOpen(true)} />}
         <Button theme={theme} compact iconOnly label={t("add")} icon="Plus"
@@ -440,22 +443,23 @@ export function AssistantSidebar({ theme, host, layout, openScreen, reviewScopes
         {onOpenPluginSettings && <Button theme={theme} compact iconOnly label={t("openPluginSettings")} icon="Settings2"
           onPress={onOpenPluginSettings} />}
       </View>
-      {data.error && <View style={{ paddingHorizontal: 16, paddingBottom: 8 }}>
+      {data.error && <View style={{ paddingHorizontal: sidebarMargin + 8, paddingBottom: 8 }}>
         <Status {...{ theme }} text={data.error} />
       </View>}
       {!botList.data && <View accessibilityRole="progressbar" accessibilityLabel={t("loading")}
-        style={{ ...row, paddingHorizontal: 16, minHeight: target }}>
+        style={{ ...row, paddingHorizontal: sidebarMargin + 8, minHeight: target }}>
         <ActivityIndicator size={14} color={theme.colors.foregroundMuted} />
         <Muted theme={theme}>{t("loading")}</Muted>
       </View>}
       <View ref={drag.grid} collapsable={false} testID="paseo-bots-grid" {...drag.panHandlers}
         onLayout={({ nativeEvent }) => setGridWidth(nativeEvent.layout.width)}
-        style={{ marginHorizontal: 8, flexDirection: "row", flexWrap: "wrap", columnGap: BOT_COLUMN_GAP, rowGap: 4 }}>
-        {tiles.map((tile) => {
+        style={{ marginHorizontal: sidebarMargin, flexDirection: "row", flexWrap: "wrap", columnGap: BOT_COLUMN_GAP, rowGap: 4 }}>
+        {tiles.map((tile, index) => {
+          const width = gridWidth ? tileWidth + (index % columns < extraPixels ? 1 : 0) : "100%";
           const { bot } = tile;
           const unavailable = isUnavailable(bot);
           const shift = drag.shifts.get(tile.key);
-          return <AnimatedBotTile key={tile.key} {...{ tile, reduceMotion }} width={tileWidth}
+          return <AnimatedBotTile key={tile.key} {...{ tile, reduceMotion }} width={width}
             previewing={Boolean(drag.source)} shiftX={shift?.x ?? 0} shiftY={shift?.y ?? 0}
             offset={drag.source === tile.key ? drag.offset : undefined}
             tileRef={(view) => { if (view) drag.tiles.set(tile.key, view); else drag.tiles.delete(tile.key); }}
