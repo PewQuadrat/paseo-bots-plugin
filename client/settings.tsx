@@ -1,7 +1,7 @@
-import { Icon, useToast } from "@getpaseo/plugin/client/ui";
+import { useToast } from "@getpaseo/plugin/client/ui";
 import { SelectField } from "./rnr/select";
 import { MailSettingsLink, mailboxLabel, useMail } from "./mail-settings";
-import { useId, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation, type PluginHostSummary } from "@getpaseo/plugin/client";
 import { Pressable, View } from "react-native";
@@ -12,7 +12,7 @@ import { McpSettings } from "./private-mcp";
 import { suspendedMailEvent } from "./event-tasks";
 import { Collection } from "./collection";
 import { messages } from "./strings";
-import { ActionBar, Button, ConfirmDelete, ModalLoading, ModalState, ModalText, SettingsTabs, Status, row, wrapRow, useUiMetrics, type Theme } from "./ui";
+import { ActionBar, Button, ConfirmDelete, InfoLabel, ModalLoading, ModalState, ModalText, SettingsTabs, Status, row, wrapRow, useUiMetrics, type Theme } from "./ui";
 import { defaultBotColor, type Bot, type Profile } from "../shared/bots";
 
 const tabs = ["role", "memory", "skills", "mcp", "tasks"] as const;
@@ -60,6 +60,8 @@ function ProfileEditor({ theme, data, bot, hostId, hosts, currentHostId, current
     name: bot?.name ?? "", role: bot?.role ?? "", portrait: bot?.portrait ?? "bean", color: bot?.color ?? defaultBotColor,
     delegationNote: bot?.delegationNote ?? "", defaultMailboxId: bot?.defaultMailboxId,
   }));
+  const [hovered, setHovered] = useState<string | null>(null);
+  const tooltip = { hovered, setHovered };
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [nameFocusRequest, requestNameFocus] = useState(0);
   const colorValidation = useRef<ColorValidation>(null);
@@ -137,9 +139,9 @@ function ProfileEditor({ theme, data, bot, hostId, hosts, currentHostId, current
     <Status {...{ theme }} text={error} />
     <ActionBar leading={bot && <View style={{ ...row, gap: 4 }}>
       <Button {...{ theme }} label={t("removeBot")}
-        icon="Trash2" iconOnly tooltip danger disabled={pending} onPress={() => setConfirmDelete(true)} />
+        icon="Trash2" iconOnly tooltip={tooltip} danger disabled={pending} onPress={() => setConfirmDelete(true)} />
       <View aria-hidden style={{ width: 1, height: 18, backgroundColor: theme.colors.border }} />
-      <Button {...{ theme }} iconOnly tooltip label={t(bot.archivedAt ? "restoreBot" : "archiveBot")} icon={bot.archivedAt ? "ArchiveRestore" : "Archive"}
+      <Button {...{ theme }} iconOnly tooltip={tooltip} label={t(bot.archivedAt ? "restoreBot" : "archiveBot")} icon={bot.archivedAt ? "ArchiveRestore" : "Archive"}
         disabled={pending} busy={pendingInput?.op === "archive" || pendingInput?.op === "restore"} onPress={() => void toggleArchived(bot)} />
     </View>}>
       <Button {...{ theme }} quiet label={t("cancel")} onPress={onClose} disabled={pending} />
@@ -158,12 +160,7 @@ function DefaultMailboxField({ theme, data, id, hostId, value, onChange }: {
   theme: Theme; data: AssistantData; id: string; hostId?: string; value: string; onChange(value: string): void;
 }) {
   const { t, pending } = data;
-  const { target } = useUiMetrics();
   const { query, connections } = useMail({ data, id, hostId });
-  const helpId = useId();
-  const [help, setHelp] = useState<"hover" | "pinned">();
-  const [focused, setFocused] = useState(false);
-  const expanded = !!help;
   const senders = connections.filter(({ send, status }) => send && status === "ready");
   const unavailable = !!value && query.isSuccess && !senders.some(({ id }) => id === value);
   const selected = connections.find(({ id }) => id === value);
@@ -177,24 +174,8 @@ function DefaultMailboxField({ theme, data, id, hostId, value, onChange }: {
       displayValue={unavailable || value && !query.isSuccess
         ? selected ? mailboxLabel(selected) : t("mailAccountUnavailable")
         : undefined}
-      fieldLabel={<View style={{ minWidth: 0, gap: 4 }}>
-        <View style={{ ...wrapRow, gap: 4 }}>
-          <ModalText theme={theme} strong size="caption">{t("mailDefault")}</ModalText>
-          <Pressable accessibilityRole="button" accessibilityLabel={t("mailDefaultHelpLabel")} accessibilityState={{ expanded }}
-            aria-controls={helpId}
-            onHoverIn={() => setHelp((current) => current ?? "hover")}
-            onHoverOut={() => setHelp((current) => current === "hover" ? undefined : current)}
-            onFocus={() => setFocused(true)} onBlur={() => { setFocused(false); setHelp(undefined); }}
-            onPress={() => setHelp((current) => current === "pinned" ? undefined : "pinned")}
-            style={{ width: target, height: target, alignItems: "center", justifyContent: "center",
-              borderRadius: 8, borderWidth: 1, borderColor: focused ? theme.colors.accent : "transparent" }}>
-            <Icon name="Info" size={16} color={theme.colors.foregroundMuted} />
-          </Pressable>
-        </View>
-        {expanded && <View nativeID={helpId} style={{ alignSelf: "stretch", maxWidth: "100%", backgroundColor: theme.colors.surface2, borderRadius: 8, padding: 12 }}>
-          <ModalText theme={theme} muted wrap>{t("mailDefaultHelp")}</ModalText>
-        </View>}
-      </View>} />
+      fieldLabel={<InfoLabel theme={theme} label={t("mailDefault")}
+        help={{ label: t("mailDefaultHelpLabel"), text: t("mailDefaultHelp") }} />} />
     {!!value && query.isSuccess && <View style={{ alignSelf: "flex-start" }}>
       <Button theme={theme} quiet label={t("mailDefaultClear")} disabled={pending} onPress={() => onChange("")} />
     </View>}
