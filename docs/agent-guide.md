@@ -62,6 +62,10 @@ Paseo Bots checks an online linked host's plugin list before requesting its Bots
 | Delegate by name, @ mention, or composer attachment | Assign part of a task to a dedicated Bot on the same host while keeping the main task in the originating chat. | Delegate the risk review for this release draft to @Release Assistant.bot. Include the draft, the review scope, and the expected format. Keep the rest of the work in this chat and ask me if the target is ambiguous. |
 | Track delegation and use the result | Open the native child session with **View run**. The first result returns to the originating chat. | Check whether the delegated task has started, is still running, or has returned a result. Tell me where to open the child session. When the result arrives, pull out the blockers and the next decision. |
 
+Use `bot_delegate` with `retryTaskId` to check an existing run or confirm its pending creation. `BOT_DELEGATION_ALREADY_FINISHED` means the run has ended. A creation failure can still report `BOT_DELEGATION_START_FAILED`. Use `bot_delegation_status` in the originating chat to check the phase and delivery. For failed runs, `result` contains the persisted failure message when available. Completed and canceled runs expose their status; any report is delivered through the native chat. To run the task again, make a new `bot_delegate` call with `target` and `task`.
+
+To verify the contract, run `node --disable-warning=ExperimentalWarning --experimental-strip-types --test tests/agent-scope.test.mjs tests/delegations.test.mjs`. The tests cover originating-chat access, creation confirmation, terminal runs, and failure messages.
+
 ## 04 Memory and scope
 
 | Feature | Problem it solves | Prompt for the Agent |

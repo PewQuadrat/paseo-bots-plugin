@@ -85,7 +85,7 @@ const readableErrors = new Set([
   "BOT_PROFILE_UNAVAILABLE", "BOT_PROVIDER_UNAVAILABLE", "BOT_MODEL_UNAVAILABLE", "BOT_THINKING_UNAVAILABLE", "BOT_MODE_UNAVAILABLE", "BOT_OPTIONS_UNAVAILABLE",
   "BOT_DELEGATION_NOT_FOUND", "BOT_DELEGATION_SOURCE_UNAVAILABLE", "BOT_DELEGATION_INVALID_TASK",
   "BOT_DELEGATION_TARGET_NOT_FOUND", "BOT_DELEGATION_TARGET_CHANGED", "BOT_DELEGATION_AMBIGUOUS_TARGET", "BOT_DELEGATION_SELF",
-  "BOT_DELEGATION_CYCLE", "BOT_DELEGATION_START_FAILED",
+  "BOT_DELEGATION_CYCLE", "BOT_DELEGATION_START_FAILED", "BOT_DELEGATION_ALREADY_FINISHED",
   "MCP_INVALID", "MCP_INVALID_URL", "MCP_INVALID_COMMAND", "MCP_INVALID_ARGS", "MCP_INVALID_ACCESS", "MCP_HOST_ENV_MISSING", "MCP_LOOPBACK_PROXY",
   "MCP_CONFLICT", "MCP_CWD_UNVERIFIED",
   "MCP_NOT_FOUND", "MCP_READ_ONLY", "MCP_PROVIDER_UNSUPPORTED", "MCP_OPEN_FAILED", "MCP_REOPEN_FAILED",
@@ -1984,12 +1984,12 @@ export default function contribute(server: PluginServerContext) {
     target: z.string().trim().min(1).max(85).regex(/^[^\r\n]+$/u).optional()
       .describe("Exact local Bot name, optionally in @Full Name.bot format."),
     task: z.string().trim().min(1).max(32_000).optional().describe("The distilled task and essential context only."),
-    retryTaskId: z.uuid().optional().describe("The taskId returned by an earlier call from this conversation. Checks or resumes only that run."),
+    retryTaskId: z.uuid().optional().describe("The taskId from this conversation. Checks an existing run or confirms its pending creation. Pass target and task in a new call to run the task again."),
   }).refine(({ target, task, retryTaskId }) => retryTaskId ? !target && !task : Boolean(target && task),
     "Provide either target and task, or only retryTaskId.");
   const delegate = defineAgentTool({
     name: "bot_delegate",
-    description: delegationGuidance + " If status is confirming, use retryTaskId to check the same run. If the tool reports BOT_DELEGATION_TARGET_CHANGED or BOT_DELEGATION_AMBIGUOUS_TARGET, ask the user to select or confirm a unique current target.",
+    description: delegationGuidance + " Use retryTaskId to check the same run or confirm its pending creation. If the tool reports BOT_DELEGATION_ALREADY_FINISHED, use bot_delegation_status to check the outcome. To run the task again, pass target and task in a new call. If the tool reports BOT_DELEGATION_TARGET_CHANGED or BOT_DELEGATION_AMBIGUOUS_TARGET, ask the user to select or confirm a unique current target.",
     input: delegateInput,
     execute: (value, { agent, paseo, signal }) => serialized(async () => {
       try {
@@ -2073,7 +2073,7 @@ export default function contribute(server: PluginServerContext) {
 
   const delegationStatus = defineAgentTool({
     name: "bot_delegation_status",
-    description: "Read the status of a delegation created by this conversation. Use the taskId returned by bot_delegate.",
+    description: "Read the status of a delegation created by this conversation. Use the taskId returned by bot_delegate. For failed runs, result contains the stored failure message when available.",
     input: z.object({ taskId: z.string().min(1) }),
     async execute({ taskId }, { agent, paseo }) {
       try {

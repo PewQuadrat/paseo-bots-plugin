@@ -290,7 +290,6 @@ export function createDelegations(root: string, stopped: () => boolean) {
     } catch (error) {
       console.warn("Could not confirm Bot delegation start", record.taskId, error);
     }
-    return startResult(record);
   }
 
   return {
@@ -310,7 +309,7 @@ export function createDelegations(root: string, stopped: () => boolean) {
       } catch (error) {
         record.startError = reason(error);
         await save(record);
-        return confirmStart(paseo, record);
+        await confirmStart(paseo, record);
       }
       return startResult(record);
     }),
@@ -319,7 +318,12 @@ export function createDelegations(root: string, stopped: () => boolean) {
       if (!record || record.source.serverId !== source.serverId || record.source.agentId !== source.agentId) {
         throw new Error("BOT_DELEGATION_NOT_FOUND");
       }
-      return record.phase === "creating" ? confirmStart(paseo, record) : startResult(record);
+      if (record.phase === "creating") await confirmStart(paseo, record);
+      const result = startResult(record);
+      if (record.phase !== "creating" && record.phase !== "running") {
+        throw new Error("BOT_DELEGATION_ALREADY_FINISHED");
+      }
+      return result;
     }),
     async status(id: string, source: Address) {
       const record = await read(id);
@@ -327,7 +331,8 @@ export function createDelegations(root: string, stopped: () => boolean) {
         throw new Error("BOT_DELEGATION_NOT_FOUND");
       }
       return { phase: record.phase, agentId: record.agentId, delivery: record.delivery,
-        deliveryError: record.deliveryError, startError: record.startError };
+        deliveryError: record.deliveryError, startError: record.startError,
+        ...(record.phase === "failed" && record.result !== undefined ? { result: record.result } : {}) };
     },
     async finish(paseo: PaseoApi, agent: AgentIdentity, turnId: string | null, outcome: Outcome) {
       const taskId = await serialized(async () => {

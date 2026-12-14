@@ -434,7 +434,7 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
     }
   });
 
-  await t.test("ordinary and Bot chats can delegate through their own Agent identity", async () => {
+  await t.test("ordinary and Bot chats can delegate through their own Agent identity", async (t) => {
     const { bot: target } = await rpc({ op: "create", profile: { name: "审阅助手", role: "Private role", delegationNote: "Check references." } }, { paseo });
     const server = { name: "Review sources", enabled: true, connection: { type: "http", url: "http://127.0.0.1:8402/mcp" } };
     const configured = await rpc({ op: "mcp", id: target.id, change: { action: "create", server } }, { paseo });
@@ -509,6 +509,42 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
     const retry = await delegate.execute({ retryTaskId: result.structuredContent.taskId }, context);
     assert.deepEqual(retry.structuredContent, result.structuredContent);
     assert.equal(launched.length, 1);
+    const delegationsDir = join(root, "..", "delegations");
+    const running = JSON.parse(await readFile(join(delegationsDir, taskId + ".json"), "utf8"));
+    for (const [phase, storedResult] of [
+      ["failed", "审阅助手 could not complete the delegated task.  Provider failed.\n  Response ID: demo-98 \n"],
+      ["completed", "The delegated output"],
+      ["canceled", "The delegation was canceled"],
+    ]) {
+      const finishedId = randomUUID();
+      await writeFile(join(delegationsDir, finishedId + ".json"), JSON.stringify({
+        ...running, taskId: finishedId, phase, result: storedResult, delivery: "accepted",
+      }));
+      await t.test(`checking a ${phase} delegation reports that it has finished`, async () => {
+        assert.deepEqual(await delegate.execute({ retryTaskId: finishedId }, otherContext), {
+          isError: true, text: "BOT_DELEGATION_NOT_FOUND",
+        });
+        assert.deepEqual(await delegate.execute({ retryTaskId: finishedId }, context), {
+          isError: true, text: "BOT_DELEGATION_ALREADY_FINISHED",
+        });
+        assert.equal(launched.length, 1);
+      });
+      await t.test(`status for a ${phase} delegation respects result visibility`, async () => {
+        assert.deepEqual(await status.execute({ taskId: finishedId }, otherContext), {
+          isError: true, text: "BOT_DELEGATION_NOT_FOUND",
+        });
+        const response = await status.execute({ taskId: finishedId }, context);
+        assert.equal(response.structuredContent.phase, phase);
+        const responseText = JSON.parse(response.text);
+        if (phase === "failed") {
+          assert.equal(response.structuredContent.result, storedResult);
+          assert.equal(responseText.result, storedResult);
+        } else {
+          assert.equal(Object.hasOwn(response.structuredContent, "result"), false);
+          assert.equal(Object.hasOwn(responseText, "result"), false);
+        }
+      });
+    }
     const botDelegate = newTab.tools.find(({ name }) => name === "bot_delegate");
     assert.equal((await botDelegate.execute({ target: "@Ally.bot", task: "review" }, { ...context, agent })).text, "BOT_DELEGATION_SELF");
     await rpc({ op: "create", profile: { name: "审阅助手" } }, { paseo });
