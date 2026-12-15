@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
@@ -40,14 +40,15 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
   let approvalReady = true;
   let sharedSettings = {};
   const handlers = new Map();
-  t.after(contribute({
+  const startPlugin = (hooks, handlers) => contribute({
     registerSettings: ({ id, schema }) => ({
       read: async () => id === "global-context" ? { status: "ready", values: schema.parse(sharedSettings) }
         : approvalReady ? { status: "ready", values: schema.parse(approvalValues) } : { status: "error" },
     }),
     addHook: (name, handler) => hooks.set(name, handler),
     handle: ({ name }, handler) => handlers.set(name, handler),
-  }));
+  });
+  t.after(startPlugin(hooks, handlers));
   const root = join(home, "plugin-data", "personal-assistants", "bots");
   const cwd = join(root, "primary", "workspace");
   const metadata = { "personal-assistants.bot-id": "primary" };
@@ -1313,6 +1314,60 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
     await checkConnect(resumed, existingTab, scopedPaseo);
   });
 
+  await t.test("opening after a binding write fails and the plugin restarts recovers the created main chat with strict MCP", async (t) => {
+    const { bot } = await rpc({ op: "create", profile: { name: "Recoverable Bot" } }, { paseo });
+    const store = createStore(join(root, ".."), false);
+    const botCwd = store.workspace(bot.id);
+    const workspaceId = "wks-recovery";
+    const tags = { "personal-assistants.bot-id": bot.id };
+    const candidate = { id: "unverified-tab", cwd: botCwd, workspaceId, metadata: tags, background: false };
+    const sessions = new Map([[candidate.id, candidate]]);
+    const attempts = [];
+    const blockedDraft = join(root, "..", "assistants.json.tmp");
+    const snapshot = { id: workspaceId, background: true, title: "Bot", projectRootPath: root, workspaceDirectory: botCwd };
+    const recoveryWorkspace = { id: workspaceId, refresh: async () => snapshot, agents: {
+      create: async ({ agentId, metadata }) => {
+        if (attempts.length === 0) await mkdir(blockedDraft);
+        attempts.push(agentId);
+        sessions.set(agentId, { ...candidate, id: agentId, metadata });
+        return { ...paseo.agents.ref(agentId), address: { serverId: "self" } };
+      },
+    } };
+    const scoped = { ...paseo,
+      workspaces: { ...paseo.workspaces, create: async () => recoveryWorkspace, ref: () => recoveryWorkspace },
+      agents: {
+        list: async () => ({ entries: Array.from(sessions.values(), (agent) => ({ agent })) }),
+        ref: (id) => ({ ...paseo.agents.ref(id), address: { serverId: "self" },
+          refresh: async () => ({ agent: sessions.get(id) }) }),
+      },
+    };
+    const { mcpServers: [server] } = await rpc({ op: "mcp", id: bot.id, change: { action: "create",
+      server: { name: "Recovery MCP", enabled: true, connection: { type: "http", url: "http://127.0.0.1:8404/mcp" } },
+    } }, { paseo: scoped });
+    try {
+      assert.equal((await rpc({ op: "open", id: bot.id }, { paseo: scoped })).error, "MCP_OPEN_FAILED");
+      assert.equal((await store.get(bot.id)).agentId, null);
+    } finally {
+      await rmdir(blockedDraft);
+    }
+    const [created] = attempts;
+    const restarted = new Map();
+    const restartedHooks = new Map();
+    t.after(startPlugin(restartedHooks, restarted));
+    const openChat = () => restarted.get("assistants")({ op: "open", id: bot.id }, { paseo: scoped });
+    const reopened = await Promise.all([openChat(), openChat()]);
+    assert.deepEqual(reopened.map(({ agent }) => agent?.id), [created, created]);
+    assert.equal((await openChat()).agent?.id, created);
+    assert.deepEqual(attempts, [created]);
+    assert.equal((await store.get(bot.id)).agentId, created);
+    const untrusted = request(candidate.id, tags, { cwd: botCwd, workspaceId, provider: "codex", reason: "resume" });
+    await restartedHooks.get("agent.open.before")({ request: untrusted }, { paseo: scoped });
+    assert.equal(untrusted.mcpServers, undefined);
+    const recovered = request(created, tags, { cwd: botCwd, workspaceId, provider: "codex", reason: "resume" });
+    await restartedHooks.get("agent.open.before")({ request: recovered }, { paseo: scoped });
+    assert.deepEqual(Object.values(recovered.mcpServers), [server.connection]);
+  });
+
   await t.test("a persisted successor keeps its verified secondary MCP access read-only", async () => {
     const { bot } = await rpc({ op: "create", profile: { name: "MCP successor" } }, { paseo });
     const store = createStore(join(root, ".."), false);
@@ -1363,5 +1418,85 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
       assert.equal(untrusted.mcpServers, undefined);
       assert.ok(!untrusted.tools.some(({ name }) => name === "bot_mcp"));
     }
+  });
+
+  await t.test("retrying open after a failed chat creation uses a fresh idempotency key and validates saved mode", async () => {
+    const { bot } = await rpc({ op: "create", profile: { name: "Retryable bot" } }, { paseo });
+    const store = createStore(join(root, ".."), false);
+    const botCwd = store.workspace(bot.id);
+
+    const seenKeys = new Map();
+    const keys = [];
+    const createdAgents = new Map();
+    let attempts = 0;
+    const retryWorkspace = {
+      id: "wks-retry",
+      agents: {
+        async create(input) {
+          attempts++;
+          keys.push(input.idempotencyKey);
+          const fingerprint = JSON.stringify({ agentId: input.agentId, config: input.config });
+          const previous = seenKeys.get(input.idempotencyKey);
+          if (previous !== undefined && previous !== fingerprint) {
+            throw new Error("agent_request_key_conflict");
+          }
+          seenKeys.set(input.idempotencyKey, fingerprint);
+          createdAgents.set(input.agentId, {
+            id: input.agentId,
+            cwd: botCwd,
+            workspaceId: retryWorkspace.id,
+            background: false,
+            parentAgentId: null,
+            metadata: input.metadata,
+            status: attempts === 1 ? "error" : "idle",
+            createdAt: new Date(attempts).toISOString(),
+          });
+          if (attempts === 1) throw new Error("Simulated creation failure");
+          return { id: input.agentId, address: { serverId: "self" } };
+        },
+      },
+    };
+    const retryPaseo = {
+      ...paseo,
+      providers: {
+        ...paseo.providers,
+        listModes: async () => ({ modes: [] }),
+      },
+      workspaces: {
+        ...paseo.workspaces,
+        list: async () => ({ entries: [{ id: retryWorkspace.id, background: true, title: "Bot", projectRootPath: root, workspaceDirectory: botCwd }] }),
+        ref: () => ({
+          ...retryWorkspace,
+          refresh: async () => ({ id: retryWorkspace.id, background: true, title: "Bot", projectRootPath: root, workspaceDirectory: botCwd }),
+        }),
+        create: async () => retryWorkspace,
+      },
+      agents: {
+        ...paseo.agents,
+        list: async () => ({ entries: Array.from(createdAgents.values(), (agent) => ({ agent })) }),
+        ref: (id) => ({
+          ...paseo.agents.ref(id),
+          address: { serverId: "self" },
+          refresh: async () => ({ agent: createdAgents.get(id) }),
+        }),
+      },
+    };
+
+    // Unsupported saved mode fails cleanly with BOT_MODE_UNAVAILABLE before calling create().
+    await store.update(bot.id, { agentConfig: { provider: "codex", model: "model", modeId: "default" } });
+    const invalidMode = await rpc({ op: "open", id: bot.id }, { paseo: retryPaseo });
+    assert.equal(invalidMode.error, "BOT_MODE_UNAVAILABLE");
+    assert.equal(attempts, 0);
+
+    // Clearing the invalid mode lets open proceed; a transient creation failure does not poison retries.
+    await store.update(bot.id, { agentConfig: { provider: "codex", model: "model" } });
+    const first = await rpc({ op: "open", id: bot.id }, { paseo: retryPaseo });
+    assert.equal(first.error, "OPERATION_FAILED");
+    const second = await rpc({ op: "open", id: bot.id }, { paseo: retryPaseo });
+    assert.equal(second.error, undefined);
+    assert.ok(second.agent?.id);
+    assert.equal(keys.length, 2);
+    assert.notEqual(keys[0], keys[1]);
+    assert.equal((await store.get(bot.id)).agentId, second.agent.id);
   });
 });
