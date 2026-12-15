@@ -1,3 +1,5 @@
+import { StarterChat } from "./client/starter-chat";
+import { STARTER_ROW, starterRow } from "./shared/starters";
 import { TeamRow } from "./client/teams";
 import { TEAM_ROW, teamRow } from "./shared/teams";
 import { ObsidianReview } from "./client/obsidian-review";
@@ -80,10 +82,17 @@ export default function contribute(client: PluginClientContext) {
     id: "approvals", title: messages.message("pluginSettings"), icon: "ClipboardCheck", Component: Settings,
   });
   const removeNavigation = client.addScreen({ id: "open-chat", title: messages.message("assistants"), Component: OpenChat });
+  const removeStarters = client.addTimelineRenderer({
+    kind: STARTER_ROW, version: 1, schema: starterRow,
+    Component: props => <QueryClientProvider client={cache}><UiMetrics compact={props.layout.compact || props.layout.platform !== "web"}>
+      <StarterChat {...props} navigate={agentId => client.openScreen({ screenId: "open-chat", params: { agentId, serverId: props.host.id } })} />
+    </UiMetrics></QueryClientProvider>,
+  });
   const removeTeamRow = client.addTimelineRenderer({
     kind: TEAM_ROW, version: 1, schema: teamRow,
     Component: props => <QueryClientProvider client={cache}><UiMetrics compact={props.layout.compact || props.layout.platform !== "web"}>
-      <TeamRow {...props} navigate={agentId => client.openScreen({ screenId: "open-chat", params: { agentId, serverId: props.host.id } })} />
+      <TeamRow {...props} intro={team => <StarterChat {...props} item={{ ...props.item, data: { owner: "team:" + team.id } }}
+        navigate={agentId => client.openScreen({ screenId: "open-chat", params: { agentId, serverId: props.host.id } })} />} navigate={agentId => client.openScreen({ screenId: "open-chat", params: { agentId, serverId: props.host.id } })} />
     </UiMetrics></QueryClientProvider>,
   });
   const removeResult = client.addTimelineRenderer({
@@ -122,5 +131,5 @@ export default function contribute(client: PluginClientContext) {
   const removeMcpTimeline = client.addTimelineTransformer?.(privateMcpTimeline);
   const removeMcpAuth = client.addTimelineRenderer({ kind: privateMcpAuthKind, version: 1, schema: privateMcpAuth,
     Component: (props) => <QueryClientProvider client={cache}><PrivateMcpAuthNotice {...props} /></QueryClientProvider> });
-  return () => { disposed = true; removeTeamRow(); removeSettingsNavigation?.(); removeShortcuts?.(); removeMcpTimeline?.(); removeMcpAuth(); removeMailTimeline?.(); removeDelegationTimeline?.(); removeDelegationStarted(); removeDelegation?.(); removeDelegationSource?.(); reviews.dispose(); removeReview(); removeObsidianReview(); removeConnect(); removeMail(); removeSidebar(); removeSettings(); removeNavigation(); removeResult(); disconnect(); };
+  return () => { disposed = true; removeStarters(); removeTeamRow(); removeSettingsNavigation?.(); removeShortcuts?.(); removeMcpTimeline?.(); removeMcpAuth(); removeMailTimeline?.(); removeDelegationTimeline?.(); removeDelegationStarted(); removeDelegation?.(); removeDelegationSource?.(); reviews.dispose(); removeReview(); removeObsidianReview(); removeConnect(); removeMail(); removeSidebar(); removeSettings(); removeNavigation(); removeResult(); disconnect(); };
 }

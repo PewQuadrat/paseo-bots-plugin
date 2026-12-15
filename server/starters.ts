@@ -7,7 +7,7 @@ import {
 } from "../shared/starters.ts";
 import { createJsonStore } from "./json-file.ts";
 
-type State = { configs: Record<string, StarterConfig>; drafts: StarterDraft[] };
+type State = { configs: Record<string, StarterConfig>; drafts: (StarterDraft & { published?: boolean })[] };
 function read(s: State, owner: string): StarterConfig {
   return s.configs[owner] ?? { revision: 0, items: [] };
 }
@@ -32,6 +32,13 @@ export function createStarters(root: string) {
       delete s.configs[owner];
       s.drafts = s.drafts.filter(d => d.owner !== owner);
       return true;
+    }),
+    async unpublished(agentId?: string) {
+      return (await db.read()).drafts.filter(d => d.status === "pending" && !d.published && (!agentId || d.agentId === agentId));
+    },
+    published: (id: string) => db.mutate(s => {
+      const draft = s.drafts.find(d => d.id === id);
+      if (draft) return draft.published = true;
     }),
     async propose(owner: string, agentId: string, item: Command, id?: string) {
       return (await db.mutate(s => {

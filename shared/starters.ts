@@ -33,7 +33,7 @@ const scope = z.object({ owner: z.string().regex(/^(team|bot):[^:]+$/), hostId: 
 const chat = scope.extend({ agentId: z.string().min(1) });
 const revision = z.number().int().nonnegative();
 const review = chat.extend({ draftId: z.string().uuid() });
-export type StarterResult = { config?: StarterConfig; draft?: StarterDraft; started?: boolean; error?: string };
+export type StarterResult = { config?: StarterConfig; draft?: StarterDraft; started?: boolean; agentId?: string; error?: string };
 export const starterRpc = defineRpc({
   name: "starters",
   input: z.discriminatedUnion("op", [
@@ -41,6 +41,7 @@ export const starterRpc = defineRpc({
     scope.extend({ op: z.literal("save"), revision, items: z.array(command) }),
     chat.extend({ op: z.literal("intro") }),
     chat.extend({ op: z.literal("send"), revision, id: z.string().uuid() }),
+    review.extend({ op: z.literal("open") }),
     review.extend({ op: z.literal("review") }),
     review.extend({ op: z.literal("discard"), version: revision }),
     review.extend({ op: z.literal("confirm"), version: revision, revision }),

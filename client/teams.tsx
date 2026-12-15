@@ -1,3 +1,4 @@
+import { StarterSettings, type StarterTab } from "./starter-settings";
 import { AssistantSettings } from "./settings";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { View, Pressable, Platform, type PressableStateCallbackType, type TextInput } from "react-native";
@@ -24,6 +25,7 @@ import { luminance, readableMuted } from "./colors";
 import { useAssistantData, useAssistantList } from "./data";
 import {
   ActionBar,
+  SettingsTabs,
   Button,
   Field,
   FormCard,
@@ -286,10 +288,13 @@ export function TeamEditor({
   close,
   open,
   addBot,
-}: { team?: Team; draft?: Draft; close: () => void; open: (id: string) => void; addBot: () => void } & Props) {
+  starterTab,
+}: { starterTab?: StarterTab; team?: Team; draft?: Draft; close: () => void; open: (id: string) => void; addBot: () => void } & Props) {
   const { t } = useTranslation(messages),
     { inset } = useUiMetrics();
   const { sessions, run, error, setError, label, pending, teams } = useTeams(hostId);
+  const [tab, setTab] = useState<"starterTeam" | "starters">(starterTab ? "starters" : "starterTeam");
+  const [visited, visit] = useState(!!starterTab);
   const [editingVersion] = useState((draft ?? team)?.version);
   const [profile, set] = useState<TeamProfile>(() => ({
     name: (draft ?? team)?.name ?? "",
@@ -371,7 +376,12 @@ export function TeamEditor({
       }}
     >
       <Modal.Content contentContainerStyle={{ paddingHorizontal: inset, paddingVertical: 20, gap: 12 }}>
-        {selection ? (
+        {team && !selection && !confirm && <SettingsTabs theme={theme} tabs={["starterTeam", "starters"] as const}
+          selected={tab} label={t} onSelect={value => { if (value === "starters") visit(true); setTab(value); setError(""); }} />}
+        {team && visited && <View style={{ display: tab === "starters" ? "flex" : "none" }}>
+          <StarterSettings {...{ theme, hostId, close }} owner={"team:" + team.id} initial={starterTab} />
+        </View>}
+        {tab === "starters" ? null : selection ? (
           <>
             {available.length > 0 && (
               <Field
@@ -1149,7 +1159,7 @@ function ProgressPanel({
     </View>
   );
 }
-export function TeamRow(props: RowProps) {
+export function TeamRow(props: RowProps & { intro(team: Team): ReactNode }) {
   const {
     agentId: main,
     theme,
@@ -1204,14 +1214,7 @@ export function TeamRow(props: RowProps) {
     );
   }
   if (!team || !d) return null;
-  if (kind === "intro")
-    return (
-      <View style={{ padding: 16, borderWidth: 1, borderColor: theme.colors.border, borderRadius: 12, gap: 12 }}>
-        <Profile theme={theme} profile={team} bots={bots} />
-        <ModalText theme={theme}>{team.instructions}</ModalText>
-        <Grid theme={theme} bots={bots} ids={team.members} />
-      </View>
-    );
+  if (kind === "intro") return props.intro(team);
   const batch = d.tasks.find((t) => t.id === id)?.batch;
   if (!batch) return null;
   const selected = {

@@ -1,4 +1,5 @@
 import { permission as teamPermission } from "./server/team-routing";
+import { installStarters, starterGuidance } from "./server/starter-service";
 import { installTeams } from "./server/teams";
 import { TEAM } from "./shared/teams";
 import { createConnect } from "./server/connect";
@@ -1620,6 +1621,7 @@ export default function contribute(server: PluginServerContext) {
             await hubBindings.removeBot(bot.id);
             await (await eventTasks).removeBot(bot.id);
             await (await mailConnections).removeBot(bot.id);
+            await starters.remove(bot.id);
             await mcpLaunchQueue(async () => {
               await store.remove(bot.id);
               await store.clearChatCreation(bot.id).catch((error) => console.warn("Could not clear Bot chat creation:", error));
@@ -2152,6 +2154,26 @@ export default function contribute(server: PluginServerContext) {
       return bot?.id === botId && !bot.archivedAt;
     },
   });
+  const starters = installStarters(server, {
+    root: dataPath, self: currentSelfId, userTurn: assertMcpUserTurn,
+    forward: (host, method, input) => withLocalDaemon(origin => invokeRemotePluginRpc(origin, host, method, input)),
+    async available(owner) {
+      const [kind, id] = owner.split(":");
+      if (kind === "team") return teams.activeTeam(id);
+      return (await (await ready).list()).some(b => b.id === id && !b.archivedAt);
+    },
+    async owner(p, id) {
+      const a = (await p.agents.ref(id).refresh())?.agent;
+      if (!a?.workspaceId || !foregroundDelegationSource(a) ||
+          a.labels?.["paseo.parent-agent-id"] || hasDelegationMarkers(a)) return;
+      const team = await teams.mainTeam(id, a.cwd, a.workspaceId);
+      if (team) return "team:" + team;
+      const store = await ready;
+      const bot = await resolveBotForAgent(store, await store.list(), a);
+      if (bot && !bot.archivedAt) return "bot:" + bot.id;
+    },
+  });
+  if (backgroundPaseo) void starters.recover(backgroundPaseo).catch(() => console.warn("Could not restore starter reviews"));
   if (backgroundPaseo) void teams.recover(backgroundPaseo).catch(error => console.warn("Team recovery", error));
   const teamDraft = botTool("team_draft", "Propose a Team for user review. A Team requires at least two distinct available local Bots. Pass name, instructions, local Bot IDs in members, uncertain names in missing, and optional firstTask. To revise pass version and changed fields only. Never confirm.", teams.proposal,
     async (bot, input, paseo, agentId) => {
@@ -2537,7 +2559,7 @@ export default function contribute(server: PluginServerContext) {
       void reviewTimeline.restore(context.paseo.agents.ref(request.agentId));
     }
     if (request.purpose !== "interactive") return;
-    if (await teams.prepare(request, context.paseo, [readBotSkill])) return request;
+    if (await teams.prepare(request, context.paseo, [readBotSkill], starters.tool)) return request;
     request.tools.push(listBots, delegationStatus, manageMailbox, searchMail, readMail, trashMail, markMail, mailSendTool, mailReadTool);
     const event = trustedHubExecution(request);
     if (event) {
@@ -2604,6 +2626,11 @@ export default function contribute(server: PluginServerContext) {
     if (!bot) return request;
     if (!scheduledBot && foregroundDelegationSource(identity) && !identity.parentAgentId) {
       request.tools.push(teamDraft);
+      if (!bot.archivedAt && !hasDelegationMarkers(identity)) {
+        request.tools.push(starters.tool);
+        request.appendSystemPrompt = [...(request.appendSystemPrompt ?? []), starterGuidance];
+        if (request.reason === "resume") starters.intro(context.paseo, request.agentId, bot.id);
+      }
       request.appendSystemPrompt = [...(request.appendSystemPrompt ?? []), "When asked to create or revise a team, use bot_list and team_draft. Do not add yourself implicitly. Only the user can confirm the card."];
     }
     const delegated = Boolean(request.metadata[DELEGATION_TASK_KEY]);
@@ -2658,6 +2685,13 @@ export default function contribute(server: PluginServerContext) {
   }
 
   server.addHook("agent.create.after", async ({ agent }, { paseo }) => {
+    if (foregroundDelegationSource(agent) && !agent.parentAgentId &&
+        !hasDelegationMarkers(agent) && agent.cwd?.startsWith(join(await dataPath, "bots"))) {
+      const store = await ready;
+      const bot = await resolveBotForAgent(store, await store.list(), agent);
+      if (bot && !bot.archivedAt) starters.intro(paseo, agent.id, bot.id);
+      else if (agent.cwd.startsWith(join(await dataPath, "bots", "teams"))) teams.created(paseo, agent.id);
+    }
     const mcpSession = mcpSessions.get(agent.id);
     if (mcpSession) {
       mcpSession.applied = true;
@@ -2980,6 +3014,7 @@ export default function contribute(server: PluginServerContext) {
     notify();
   });
   server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
+    void starters.publish(paseo, agent.id).catch(() => console.warn("Could not publish starter review"));
     if (agent.metadata?.[TEAM]) return teams.after(paseo, agent.id, turnId, outcome);
     if (agent.metadata?.[BOT_METADATA_KEY]) void teams.showDraft(paseo, agent.id).catch(error => console.warn("Team draft", error));
     await connectAgent.publish(paseo, agent.id).catch(() => console.warn("Could not publish the app connection card"));

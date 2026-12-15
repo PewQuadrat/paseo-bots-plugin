@@ -144,14 +144,14 @@ test("separate native tabs get the current Team prompt exactly once for any prov
       tools: [],
       appendSystemPrompt: ["base"],
     };
-    await api.prepare(request, {}, []);
-    await api.prepare(request, {}, []);
+    await api.prepare(request, {}, [], { name: "bot_starters" });
+    await api.prepare(request, {}, [], { name: "bot_starters" });
     assert.equal(request.appendSystemPrompt.length, 2);
     assert.match(request.appendSystemPrompt[1], /Red team/);
     assert.doesNotMatch(request.appendSystemPrompt[1], /Blue team/);
     assert.deepEqual(
       request.tools.map((t) => t.name),
-      ["team_history", "team_dispatch"],
+      ["team_history", "team_dispatch", "bot_starters"],
     );
   }
 });

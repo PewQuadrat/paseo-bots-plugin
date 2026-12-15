@@ -84,3 +84,12 @@ for (const provider of ["claude", "future-provider"]) test(provider + " uses nat
   await ensureIntro(agent, bot);
   assert.equal(entries.length, 2);
 });
+test("draft publication waits for the reply, recovers after restart and skips already published cards", async t => {
+  const { store, root } = await setup(t);
+  const draft = await store.propose(bot, "a", first);
+  const pending = await createStarters(root).unpublished("a");
+  assert.deepEqual(pending.map(x => x.id), [draft.id]);
+  assert.equal((await store.unpublished("b")).length, 0);
+  await store.published(draft.id);
+  assert.equal((await createStarters(root).unpublished("a")).length, 0);
+});

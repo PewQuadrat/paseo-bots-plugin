@@ -1,3 +1,4 @@
+import { StarterSettings, type StarterTab } from "./starter-settings";
 import { useToast } from "@getpaseo/plugin/client/ui";
 import { SelectField } from "./rnr/select";
 import { MailSettingsLink, mailboxLabel, useMail } from "./mail-settings";
@@ -15,7 +16,7 @@ import { messages } from "./strings";
 import { ActionBar, Button, ConfirmDelete, InfoLabel, ModalLoading, ModalState, ModalText, SettingsTabs, Status, row, wrapRow, useUiMetrics, type Theme } from "./ui";
 import { defaultBotColor, type Bot, type Profile } from "../shared/bots";
 
-const tabs = ["role", "memory", "skills", "mcp", "tasks"] as const;
+const tabs = ["role", "starters", "memory", "skills", "mcp", "tasks"] as const;
 type HostOptions = {
   hosts: readonly PluginHostSummary[];
   currentHostId: string;
@@ -24,13 +25,14 @@ type HostOptions = {
   registeredHostIds?: ReadonlySet<string>;
 };
 
-export function AssistantSettings({ theme, id, live, onClose, onSuspend, hostId, ...hostOptions }: {
+export function AssistantSettings({ theme, id, live, onClose, onSuspend, hostId, starterTab, ...hostOptions }: {
   theme: Theme; id?: string; live: boolean; onClose(): void;
-  hostId?: string; onSuspend?(): void;
+  starterTab?: StarterTab; hostId?: string; onSuspend?(): void;
 } & HostOptions) {
   const { locale } = useTranslation(messages);
   const data = useAssistantData(live);
-  const [tab, setTab] = useState<typeof tabs[number]>(suspendedMailEvent(hostId ?? "", id) ? "tasks" : "role");
+  const [tab, setTab] = useState<typeof tabs[number]>(starterTab ? "starters" : suspendedMailEvent(hostId ?? "", id) ? "tasks" : "role");
+  const [visited, visit] = useState(!!starterTab);
   const { t } = data;
   const details = useQuery({ queryKey: ["assistants", id, "details", hostId], enabled: Boolean(id),
     queryFn: () => data.call({ op: "get", id: id!, hostId }), retry: false });
@@ -45,8 +47,11 @@ export function AssistantSettings({ theme, id, live, onClose, onSuspend, hostId,
 
   return <View style={{ gap: 16 }}>
     {id && <SettingsTabs {...{ theme, tabs }} selected={tab} label={t}
-      onSelect={(value) => { data.setError(""); setTab(value); }} />}
-    {tab === "role" ? <ProfileEditor key={id ?? "new"} {...{ theme, data, onClose, hostId }} {...hostOptions} bot={details.data?.bot} />
+      onSelect={(value) => { data.setError(""); if (value === "starters") visit(true); setTab(value); }} />}
+    {id && visited && <View style={{ display: tab === "starters" ? "flex" : "none" }}>
+      <StarterSettings theme={theme} owner={"bot:" + id} hostId={hostId ?? hostOptions.currentHostId} initial={starterTab} close={onClose} />
+    </View>}
+    {tab === "starters" ? null : tab === "role" ? <ProfileEditor key={id ?? "new"} {...{ theme, data, onClose, hostId }} {...hostOptions} bot={details.data?.bot} />
       : id && (tab === "mcp" ? <McpSettings key={`${hostId ?? "local"}:${id}`} {...{ theme, id, data, hostId }} hasChat={Boolean(details.data?.bot?.agentId)} />
       : <Collection key={tab} {...{ theme, id, data, locale, tab, details, hostId, onSuspend }} />)}
   </View>;

@@ -1,3 +1,4 @@
+import { starterGuidance } from "./starter-service.ts";
 import { randomUUID } from "node:crypto";
 import { join, sep } from "node:path";
 import { z } from "zod";
@@ -130,7 +131,7 @@ export function installTeams(server: PluginServerContext, deps: Dependencies) {
     });
     kick(p, main);
   }
-  async function prepare(request: PluginSessionOpenRequest, p: PaseoApi, skills: PluginSessionOpenRequest["tools"]) {
+  async function prepare(request: PluginSessionOpenRequest, p: PaseoApi, skills: PluginSessionOpenRequest["tools"], starter: PluginSessionOpenRequest["tools"][number]) {
     if (!request.cwd?.startsWith(join(await deps.root, "bots", "teams") + sep)) return false;
     const s = await read();
     let d = locate(s, request.agentId);
@@ -159,11 +160,12 @@ export function installTeams(server: PluginServerContext, deps: Dependencies) {
       roster = active(bots, t);
     const bot = member ? bots.find((b) => b.id === member && roster.some((m) => m.id === member)) : undefined;
     if (member && !bot) return true;
-    for (const tool of [history, bot ? message : assign, ...(bot ? skills : [])])
+    for (const tool of [history, bot ? message : assign, ...(bot ? skills : [starter])])
       if (!request.tools.some((x) => x.name === tool.name)) request.tools.push(tool);
     const marker = "Paseo Team " + t.id + " v" + t.version;
     const system = [
       marker,
+      ...(bot ? [] : [starterGuidance]),
       t.name,
       t.instructions,
       "Available member IDs: " + JSON.stringify(roster.map(({ id, name }) => ({ id, name }))),
@@ -824,5 +826,14 @@ export function installTeams(server: PluginServerContext, deps: Dependencies) {
     const t = (await read()).teams.find((x) => x.workspace === workspace);
     if (t && cwd === (await path(t.id))) return t.id;
   }
-  return { showDraft, tag, prepare, proposal, propose, before, after, event, archive, remove, member, recover };
+  async function activeTeam(id: string) {
+    return (await read()).teams.some(t => t.id === id && !t.archivedAt);
+  }
+  async function mainTeam(id: string, cwd: string, workspaceId: string) {
+    const s = await read();
+    const d = s.sessions.find(x => x.main === id && !x.closed);
+    const team = d && s.teams.find(t => t.id === d.team && !t.archivedAt && t.workspace === workspaceId);
+    if (team && cwd === await path(team.id)) return team.id;
+  }
+  return { created: kick, activeTeam, mainTeam, showDraft, tag, prepare, proposal, propose, before, after, event, archive, remove, member, recover };
 }
