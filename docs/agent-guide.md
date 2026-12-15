@@ -230,3 +230,9 @@ Open **Connect apps → Email** from the plugin settings for existing accounts, 
 The feature list was checked against Paseo Bots 0.4.0-beta.8. Verify compatibility in the user's environment. Available operations depend on the version, host, session, permissions, and enabled capabilities. The manifest's minimum host version is the install requirement.
 
 [Product README](https://github.com/zwmmm/paseo-bots-plugin/blob/295721459ba2c1caff3435623b4cd01127156b7f/README.md) · [Feature overview](https://github.com/zwmmm/paseo-bots-plugin/blob/295721459ba2c1caff3435623b4cd01127156b7f/OVERVIEW.md) · [Server tools and permissions](https://github.com/zwmmm/paseo-bots-plugin/blob/295721459ba2c1caff3435623b4cd01127156b7f/index.server.ts) · [Bot settings](https://github.com/zwmmm/paseo-bots-plugin/blob/295721459ba2c1caff3435623b4cd01127156b7f/client/settings.tsx) · [Email guide](https://github.com/zwmmm/paseo-bots-plugin/blob/295721459ba2c1caff3435623b4cd01127156b7f/docs/email.md)
+
+## Conversation starters
+
+Each Bot or Team owns up to three manually configured starters. A starter has an optional button name and required instruction text. Blank names display the full instruction. Names and instruction text must be unique within that list. No memory extraction or recommendation service is involved.
+
+Check that editing two copies of a list cannot overwrite the newer revision. Verify that an edited or removed target requires fresh review, an archived owner retains its configuration, and a deleted Bot loses its configuration. Saving a list or approving a draft must never submit a message.

@@ -1,0 +1,50 @@
+import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+
+export const STARTER_ROW = "bot-starter";
+export const starterRow = z.object({ owner: z.string(), draftId: z.string().optional() });
+export const starterFields = z.object({ name: z.string().trim().default(""), content: z.string().trim() });
+const command = starterFields.extend({ id: z.string().uuid().optional() });
+export type Command = z.infer<typeof command>;
+export type StarterConfig = { revision: number; items: Command[] };
+export type StarterDraft = {
+  id: string; owner: string; agentId: string; version: number; before?: Command; after: Command;
+  status: "pending" | "applied" | "discarded";
+};
+export const starterTitle = (item: Command) => item.name || item.content;
+export function problem(items: Command[]) {
+  if (items.length > 3) return "starterFull";
+  if (items.some(x => !x.content.trim())) return "starterRequired";
+  if (new Set(items.map(x => x.content.trim())).size !== items.length) return "starterDuplicate";
+  if (new Set(items.map(x => x.name.trim() || x.content.trim())).size !== items.length) return "starterNameTaken";
+}
+export function replaceStarter(items: Command[], item: Command, id?: string) {
+  if (!id) return [...items, item];
+  if (!items.some(x => x.id === id)) throw Error("starterStale");
+  return items.map(x => x.id === id ? { ...item, id } : x);
+}
+export const staleDraft = (config: StarterConfig, draft: StarterDraft) => {
+  const before = draft.before;
+  if (!before) return false;
+  const latest = config.items.find(x => x.id === before.id);
+  return !latest || latest.content !== before.content || latest.name !== before.name;
+};
+const scope = z.object({ owner: z.string().regex(/^(team|bot):[^:]+$/), hostId: z.string().optional() });
+const chat = scope.extend({ agentId: z.string().min(1) });
+const revision = z.number().int().nonnegative();
+const review = chat.extend({ draftId: z.string().uuid() });
+export type StarterResult = { config?: StarterConfig; draft?: StarterDraft; started?: boolean; error?: string };
+export const starterRpc = defineRpc({
+  name: "starters",
+  input: z.discriminatedUnion("op", [
+    scope.extend({ op: z.literal("get") }),
+    scope.extend({ op: z.literal("save"), revision, items: z.array(command) }),
+    chat.extend({ op: z.literal("intro") }),
+    chat.extend({ op: z.literal("send"), revision, id: z.string().uuid() }),
+    review.extend({ op: z.literal("review") }),
+    review.extend({ op: z.literal("discard"), version: revision }),
+    review.extend({ op: z.literal("confirm"), version: revision, revision }),
+    review.extend({ op: z.literal("revise"), version: revision, revision, item: starterFields }),
+  ]),
+  output: z.custom<StarterResult>(x => !!x && typeof x === "object"),
+});
