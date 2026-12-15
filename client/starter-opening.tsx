@@ -71,11 +71,11 @@ export function StarterOpening({ theme, agentId, hostId, owner, name, avatar, op
         onPress={() => item ? void send(item) : edit()}
         style={({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => ({
           ...row, justifyContent: item ? "flex-start" : "center", borderWidth: 1, borderRadius: 6,
-          borderStyle: item ? "solid" : "dashed", borderColor: colors.border, paddingVertical: 9, paddingHorizontal: 12,
+          borderColor: item ? colors.border : colors.foregroundMuted, paddingVertical: 9, paddingHorizontal: 12,
           minHeight: Math.max(target, 42), backgroundColor: hovered || pressed ? colors.surface2 : "transparent", opacity: busy ? 0.6 : 1,
         })}>
-        {!item && <Icon name="Plus" size={15} color={colors.foregroundMuted} />}
-        <Text style={{ fontSize, fontFamily: monoFontFamily, flexShrink: 1, color: item ? colors.foreground : colors.foregroundMuted }}>
+        {!item && <Icon name="Plus" size={15} color={colors.foreground} />}
+        <Text style={{ fontSize, fontFamily: monoFontFamily, flexShrink: 1, color: colors.foreground }}>
           {item ? starterTitle(item) : t("starterCreate")}
         </Text>
       </Pressable>)}

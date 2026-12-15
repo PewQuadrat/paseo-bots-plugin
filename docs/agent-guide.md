@@ -235,7 +235,7 @@ The feature list was checked against Paseo Bots 0.4.0-beta.8. Verify compatibili
 
 ## Conversation starters
 
-On native phones, check that the avatar, title and actions sit in the upper half of an empty chat. Verify both the creation prompt and a full list of shortcuts. In light and dark themes the editor uses the same neutral border as the list rows.
+On native phones, check that the avatar, title and actions sit in the upper half of an empty chat. Verify both the creation prompt and a full list of shortcuts. In light and dark themes, check that the create button has a solid outline and a clearly visible plus icon and label. The editor uses the same neutral border as the list rows.
 
 Each Bot or Team owns up to three manually configured starters. A starter has an optional button name and required instruction text. Blank names display the full instruction. Names and instruction text must be unique within that list. No memory extraction or recommendation service is involved.
 
