@@ -282,7 +282,7 @@ async function smokeBasics() {
         "Use the exact tools bot_create, bot_mem_upsert, bot_skills and bot_tasks to perform all four operations now. Only use those four tools: " +
         "1. Propose a new bot with the exact name " + childName + ' and exact role "Collect reports.". Set its color to #7FB8E4. ' +
         "2. Remember the exact fact " + tag + "_CHAT_MEMORY under category facts. " +
-        "3. Propose a private skill named conversation-proof with the description Save integration evidence and body Record verified results. " +
+        "3. Create a private Skill named conversation-proof with the description Save integration evidence and body Record verified results. " +
         "4. Propose a heartbeat named " + jobName + " every Monday at 09:00 Asia/Shanghai to summarize the past week. " +
         "I choose Codex with agent.modeId auto for this schedule. " +
         "Do not use the built-in create_heartbeat tool. No shell, files, or CLI. Reply when done.",
@@ -291,15 +291,15 @@ async function smokeBasics() {
       const scope = { botId: bot.id, agentId: agent.id };
       const { drafts } = await review({ ...scope, op: "list" });
       const botDraft = drafts.find((draft) => draft.kind === "bot.create" && draft.after.name === childName);
-      const skillDraft = drafts.find((draft) => draft.kind === "skill.create" && draft.skill === "conversation-proof");
       const taskDraft = drafts.find((draft) => draft.kind === "task.change" && draft.after?.name === jobName);
-      assert.ok(botDraft && skillDraft && taskDraft, "chat tools should propose Bot, Skill, and schedule drafts");
+      assert.ok(botDraft && taskDraft, "chat tools should propose Bot and schedule drafts");
+      assert.ok(!drafts.some((draft) => draft.kind === "skill.create"));
       assert.deepEqual(taskDraft.after.agent, scheduledAgent);
       assert.ok(!(await rpc({ op: "tasks", id: bot.id, change: { action: "list" } })).tasks.some((item) => item.name === jobName));
       assert.equal(botDraft.after.color.toUpperCase(), "#7FB8E4");
       assert.ok(!(await rpc({ op: "list" })).bots.some((item) => item.name === childName));
-      assert.ok(!(await rpc({ op: "skills", id: bot.id, change: { action: "list" } })).skills.some((item) => item.id === "conversation-proof"));
-      for (const draft of [botDraft, skillDraft, taskDraft]) {
+      assert.ok((await rpc({ op: "skills", id: bot.id, change: { action: "list" } })).skills.some((item) => item.id === "conversation-proof"));
+      for (const draft of [botDraft, taskDraft]) {
         assert.equal((await review({ ...scope, op: "confirm", id: draft.id })).error, undefined);
       }
     } finally {
@@ -314,27 +314,37 @@ async function smokeBasics() {
     assert.equal(chatTask.cron, "0 9 * * 1");
     assert.deepEqual(chatTask.agent, scheduledAgent);
     await rpc({ op: "tasks", id: bot.id, change: { action: "delete", id: chatTask.id } });
-    console.log("PASS 聊天发起 Bot 与 Skill 草稿，确认后创建，记忆及定时任务");
+    console.log("PASS 聊天确认创建 Bot 和定时任务，并直接保存 Skill 和记忆");
 
     await runTools(
       "Only call bot_update and bot_skills. First call bot_update with targetId " + child.id +
       ' and profile.role "Lead with blockers." Then call bot_skills with change.action "edit", id "conversation-proof", ' +
-      'description "Save integration evidence", and body "Record the next decision." Both changes are user-confirmed drafts.',
+      'description "Save integration evidence", and body "Record the next decision." Only the Bot role change requires a draft.',
       /bot_(update|skills)/,
     );
     const scope = { botId: bot.id, agentId: agent.id };
     const { drafts } = await review({ ...scope, op: "list" });
     const botEdit = drafts.find((draft) => draft.kind === "bot.edit");
-    const skillEdit = drafts.find((draft) => draft.kind === "skill.edit" && draft.skill === "conversation-proof");
-    assert.ok(botEdit && skillEdit);
+    assert.ok(botEdit);
+    assert.ok(!drafts.some((draft) => draft.kind === "skill.edit"));
     assert.equal((await rpc({ op: "get", id: child.id })).bot.role, "Collect reports.");
-    assert.match(skillEdit.before, /Record verified results/);
-    assert.match(skillEdit.after, /Record the next decision/);
     assert.equal((await review({ ...scope, op: "confirm", id: botEdit.id })).error, undefined);
-    assert.equal((await review({ ...scope, op: "discard", id: skillEdit.id })).error, undefined);
     assert.equal((await rpc({ op: "get", id: child.id })).bot.role, "Lead with blockers.");
-    assert.match((await rpc({ op: "skills", id: bot.id, change: { action: "list" } })).skills[0].body, /Record verified results/);
-    console.log("PASS 聊天发起 Bot 与 Skill 编辑，确认更新 Bot，放弃 Skill 后保留原内容");
+    const getSkill = async () => (await rpc({ op: "skills", id: bot.id, change: { action: "list" } })).skills
+      .find((item) => item.id === "conversation-proof");
+    assert.equal((await getSkill()).body, "Record the next decision.");
+
+    for (const op of ["discard", "confirm"]) {
+      await runTools('Only call bot_skills with change.action "delete" and id "conversation-proof".', /bot_skills/);
+      const { drafts } = await review({ ...scope, op: "list" });
+      const draft = drafts.find((item) => item.kind === "skill.manage" && item.action === "delete" &&
+        item.skills.some(({ id }) => id === "conversation-proof"));
+      assert.ok(draft, "each request creates a deletion draft");
+      assert.ok(await getSkill(), "the tool must preserve the Skill before confirmation");
+      assert.equal((await review({ ...scope, op, id: draft.id })).error, undefined);
+      assert.equal(Boolean(await getSkill()), op === "discard");
+    }
+    console.log("PASS 聊天直接编辑 Skill，每次删除单独审核，放弃后保留，确认后删除");
   }
 
   const { agentOptions } = await rpc({ op: "agent-options", config: { provider: "codex" } });

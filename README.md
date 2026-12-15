@@ -79,7 +79,7 @@ The sidebar and dialogs follow Paseo's theme and support English and Simplified 
 - **Memory.** Ask a Bot to remember, update, or forget information. Search, filter, edit, pin, archive, or restore memories in settings. Disable memory per Bot or automatic extraction for the host.
 - **Private Skills and tools.** Save repeatable workflows in chat or settings. Enable, disable, restore, or delete Skills. Import Skills from public GitHub repositories, skills.sh, or a folder on the Bot's host. Bot sessions can use [private MCP servers](docs/agent-guide.md#08-private-mcp) when the host and provider support the configured connection.
 - **Delegation.** Ask a workspace or Bot Agent to hand off a task by name, type `@Bot Name.bot`, or choose **Attach delegation target** in the composer's **+** menu. The parent Agent chooses whether to delegate and passes the relevant context to a native child session. The first result returns to the parent chat. Open **View run** or the native Subagents panel to inspect it.
-- **Chat review.** Confirm Bot creation and profile changes in chat. Skill changes show a text diff. The host controls review for Skill and schedule edits. New schedules and schedule permission changes requested in chat always require confirmation.
+- **Chat review.** Confirm Bot creation and profile changes in chat. Each Skill deletion requested in chat requires confirmation. Other Skill changes apply directly. The host controls review for schedule edits. New schedules and schedule permission changes requested in chat always require confirmation.
 
 Try asking a Bot to create a research assistant, remember your preferred handoff format, or save a review workflow as a private Skill.
 

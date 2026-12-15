@@ -204,7 +204,6 @@ export function assistantErrorKey(code: string) {
     case "BOT_THINKING_UNAVAILABLE": return "botThinkingUnavailable";
     case "BOT_MODE_UNAVAILABLE": return "botModeUnavailable";
     case "BOT_OPTIONS_UNAVAILABLE": return "botOptionsUnavailable";
-    case "SKILL_USER_OWNED": return "userSkill";
     case "MEMORY_CONFLICT": return "stale";
     case "MEMORY_ID_REQUIRED": return "stale";
     case "INVALID_EXPIRES_AT": return "invalidExpiresAt";

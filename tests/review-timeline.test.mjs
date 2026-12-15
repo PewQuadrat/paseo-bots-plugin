@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -72,4 +73,29 @@ test("restore looks past unrelated timeline rows and replaces a stale review", a
   await reviews.publish(chat, { id: "b", name: "B", state: "pending" });
   await reviews.restore(chat);
   assert.deepEqual(sent.slice(2), [sent[0]]);
+});
+
+test("a damaged receipt file preserves live delivery and independent storage in another chat", async (t) => {
+  const { createReviewTimeline } = await import("../server/review-timeline.ts");
+  const root = await mkdtemp(join(tmpdir(), "bot-review-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const directory = join(root, "review-timeline");
+  const file = (id) => join(directory, createHash("sha256").update(id).digest("hex") + ".json");
+  await mkdir(directory);
+  const damaged = '[{"id":';
+  await writeFile(file("current"), damaged);
+
+  const reviews = createReviewTimeline(Promise.resolve(root));
+  const current = { id: "first", name: "First", state: "confirmed" };
+  const other = { id: "second", name: "Second", state: "discarded" };
+  const delivered = [];
+  const chat = (id) => ({ id, timeline: { async append({ data }) { delivered.push([id, data.receipts]); } } });
+  await reviews.resolve(chat("current"), current.id, current);
+  await reviews.resolve(chat("other"), other.id, other);
+
+  assert.deepEqual(delivered, [["current", [current]], ["other", [other]]]);
+  assert.equal(await readFile(file("current"), "utf8"), damaged);
+  assert.deepEqual(JSON.parse(await readFile(file("other"), "utf8")), [
+    { id: "second", name: "", state: "anchor", receipts: [other] },
+  ]);
 });

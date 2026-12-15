@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
@@ -180,13 +181,12 @@ export function createSkills(workspace: string, protectedRoot?: string) {
     }
     return skills.sort((a, b) => a.id.localeCompare(b.id));
   }
-  async function prepareWrite(input: SkillDraft, source: "bot" | "user", creating: boolean) {
+  async function prepareWrite(input: SkillDraft, creating: boolean) {
     const existing = await locate(input.id);
     if (creating && existing) throw new Error("SKILL_EXISTS");
     if (!creating && !existing) throw new Error("SKILL_NOT_FOUND");
     const path = existing ?? join(activePath, input.id);
     const before = existing ? await readSkill(path, input.id, dirname(path) === activePath) : null;
-    if (before && source === "bot" && before.source !== "bot") throw new Error("SKILL_USER_OWNED");
     const file = join(path, "SKILL.md");
     const original = before ? await readFile(file, "utf8") : "";
     const { document } = metadata(original);
@@ -195,7 +195,7 @@ export function createSkills(workspace: string, protectedRoot?: string) {
     return { path, file, before, original, result: `---\n${document.toString()}---\n\n${input.body}\n` };
   }
   async function commitWrite(input: SkillDraft, source: "bot" | "user", creating: boolean, expected?: string) {
-    const { path, file, before, original, result } = await prepareWrite(input, source, creating);
+    const { path, file, before, original, result } = await prepareWrite(input, creating);
     if (expected !== undefined && original !== expected) throw new Error("REVIEW_CONFLICT");
     if (creating) {
       await ensureDestination(activePath);
@@ -219,24 +219,36 @@ export function createSkills(workspace: string, protectedRoot?: string) {
     await writeFile(temp, result, { mode: 0o600, flag: "wx" });
     await rename(temp, file);
   }
+  async function deletionRevision(path: string, markdown: string) {
+    const hash = createHash("sha256").update(markdown);
+    async function fingerprint(entry: string) {
+      const stat = await lstat(entry, { bigint: true });
+      const stamp = [stat.dev, stat.ino, stat.birthtimeNs, stat.ctimeNs, stat.mtimeNs, stat.size];
+      hash.update(JSON.stringify([relative(path, entry), ...stamp.map(String)]));
+      if (stat.isDirectory()) {
+        for (const name of (await readdir(entry)).sort()) await fingerprint(join(entry, name));
+      }
+    }
+    await fingerprint(path);
+    return hash.digest("hex");
+  }
   async function inspectSkillChange(input: Exclude<SkillManagementChange, { action: "import" }>, owner: string) {
     const path = await locate(input.id);
     const skill = path && await readSkill(path, input.id, dirname(path) === activePath);
     if (!path || !skill) throw new Error("SKILL_NOT_FOUND");
     let restoredContent: string | undefined;
     if (input.action === "restore") {
-      if (skill.source !== "bot") throw new Error("SKILL_USER_OWNED");
       if (!skill.canRestore) throw new Error("SKILL_NO_HISTORY");
       restoredContent = await readFile(join(backupPath, input.id + ".md"), "utf8");
     }
     if (input.action === "toggle" && input.enabled === skill.enabled) throw new Error("REVIEW_NO_CHANGES");
-    const revision = await readFile(join(path, "SKILL.md"), "utf8");
+    const currentContent = await readFile(join(path, "SKILL.md"), "utf8");
     const preview: SkillManagementReview = {
       kind: "skill.manage", owner, skills: [skill], restoredContent,
-      ...(input.action === "restore" && { currentContent: revision }),
+      ...(input.action === "restore" && { currentContent }),
       action: input.action === "toggle" ? input.enabled ? "enable" : "disable" : input.action,
     };
-    return { preview, revision };
+    return { preview, revision: input.action === "delete" ? await deletionRevision(path, currentContent) : currentContent };
   }
   async function copyImported(picked: { path: string; skill: Skill; body?: string }[]) {
     for (const { skill } of picked) if (await locate(skill.id)) throw new Error("SKILL_EXISTS");
@@ -273,7 +285,7 @@ export function createSkills(workspace: string, protectedRoot?: string) {
     }
   }
 
-  async function commitManagement(input: SkillManagementChange, source: "bot" | "user" = "bot") {
+  async function commitManagement(input: SkillManagementChange, expectedDeletion?: string) {
     if (input.action === "import") {
       return withSource(input.source, protectedRoot, input.revision, (items) => copyImported(pickSkills(items, input.selected)));
     }
@@ -283,7 +295,6 @@ export function createSkills(workspace: string, protectedRoot?: string) {
     if (input.action === "restore") {
       await ensureDestination(path);
       const skill = await readSkill(path, id, dirname(path) === activePath);
-      if (source === "bot" && skill?.source !== "bot") throw new Error("SKILL_USER_OWNED");
       if (!skill?.canRestore) throw new Error("SKILL_NO_HISTORY");
       return rename(join(backupPath, id + ".md"), join(path, "SKILL.md"));
     }
@@ -294,6 +305,11 @@ export function createSkills(workspace: string, protectedRoot?: string) {
       return rename(path, join(directory, id));
     }
     if (input.action === "delete") {
+      if (expectedDeletion !== undefined) {
+        const file = join(path, "SKILL.md");
+        if (!(await exists(file))?.isFile() ||
+            await deletionRevision(path, await readFile(file, "utf8")) !== expectedDeletion) throw new Error("REVIEW_CONFLICT");
+      }
       if (await realpath(path) !== path) throw new Error("INVALID_SKILL_SOURCE");
       await rm(path, { recursive: true });
       await rm(join(provenancePath, id + ".json"), { force: true });
@@ -313,7 +329,7 @@ export function createSkills(workspace: string, protectedRoot?: string) {
     commitWrite,
     copyImported,
     previewWrite: async (input: SkillDraft, creating: boolean) => {
-      const { original, result } = await prepareWrite(input, "bot", creating);
+      const { original, result } = await prepareWrite(input, creating);
       return { before: original, after: result };
     },
     inspectSkillChange,
