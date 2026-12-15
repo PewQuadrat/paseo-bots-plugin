@@ -85,7 +85,7 @@ To verify the contract, run `node --disable-warning=ExperimentalWarning --experi
 
 To verify the chat tool and review RPC, run `node tests/paseo-smoke.mjs --conversation` against an isolated Paseo host with Codex available. Check that each deletion creates a draft, that discarding preserves the Skill, and that a new confirmation deletes it. Recreate the Skill in settings before confirming a draft and verify that the replacement Skill needs a new confirmation. In Bot settings, verify that deleting a demo Skill still uses the settings flow.
 
-The automated regression tests cover explicit memory and Bot creation tools in bare, `paseo.<tool>`, `mcp__paseo__<tool>`, and OpenCode `paseo_<tool>` timeline forms. External MCP tools with the same leaf name remain eligible for extraction. Review receipts are recovered from the host's canonical timeline when their local JSON is damaged. When file I/O and host reads both fail, the running plugin keeps deferred receipts. Once the local file can be written safely, it saves the receipts. When host reads recover, the plugin reconciles complete groups before replaying them.
+The automated regression tests cover explicit memory and Bot creation tools in bare, `paseo.<tool>`, `mcp__paseo__<tool>`, and OpenCode `paseo_<tool>` timeline forms. External MCP tools with the same leaf name remain eligible for extraction.
 
 
 ## 06 Scheduled tasks and run results
