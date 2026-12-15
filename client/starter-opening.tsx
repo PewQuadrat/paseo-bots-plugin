@@ -3,7 +3,7 @@ import { Pressable, View, type PressableStateCallbackType } from "react-native";
 import { useQuery } from "@tanstack/react-query";
 import { useAgent, useRpc, useTranslation } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { starterRpc, starterTitle, type Command } from "../shared/starters";
+import { retryStarter, starterRpc, starterTitle, type Command } from "../shared/starters";
 import { messages } from "./strings";
 import { Button, ModalText, row, useUiMetrics, type Theme } from "./ui";
 import { Text } from "./rnr/text";
@@ -18,7 +18,7 @@ export function StarterOpening({ theme, agentId, hostId, owner, name, avatar, op
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
   const [error, setError] = useState("");
-  const [retry, setRetry] = useState<Command>();
+  const [attempt, setRetry] = useState<{ revision: number; id: string }>();
   const lock = useRef(false);
   const status = useAgent({ kind: "agent", id: agentId, hostId, key: JSON.stringify([hostId, agentId]) }, a => a.status);
   const query = useQuery({ queryKey: ["starters", hostId, owner, "intro", agentId, status], enabled: !sent,
@@ -27,6 +27,7 @@ export function StarterOpening({ theme, agentId, hostId, owner, name, avatar, op
   if (sent || query.data?.started || status === "running" || status === "closed" || query.isLoading) return null;
   if (!config) return <Button theme={theme} label={t("retry")} onPress={() => void query.refetch()} />;
   const { items, revision } = config;
+  const retry = attempt && retryStarter(config, attempt);
   const edit = () => open(!items.length);
   async function send(item: Command) {
     if (lock.current || !item.id) return;
@@ -44,7 +45,7 @@ export function StarterOpening({ theme, agentId, hostId, owner, name, avatar, op
       else throw Error();
     } catch {
       setError("starterFailed");
-      setRetry(item);
+      setRetry({ id: item.id, revision });
     } finally { lock.current = false; setBusy(false); }
   }
   const colors = theme.colors;
@@ -74,7 +75,7 @@ export function StarterOpening({ theme, agentId, hostId, owner, name, avatar, op
           {item ? starterTitle(item) : t("starterCreate")}
         </Text>
       </Pressable>)}
-      {!!error && <ModalText theme={theme} color={colors.statusDanger}>{t(error as "starterUnavailable")}</ModalText>}
+      {!!error && <ModalText theme={theme} color={colors.statusDanger}>{t(attempt && !retry ? "starterStale" : error as "starterUnavailable")}</ModalText>}
       {retry && <Button theme={theme} label={t("retry")} onPress={() => void send(retry)} />}
     </View>
   </View>;

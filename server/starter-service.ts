@@ -90,7 +90,7 @@ export function installStarters(server: PluginServerContext, deps: {
         if (!a?.workspaceId || draft.status === "pending") throw Error("starterUnavailable");
         const config = await selectAgentConfig(paseo.providers, a.cwd, { provider: a.provider, model: a.model ?? undefined });
         const next = await paseo.workspaces.ref(a.workspaceId).agents.create({
-          config, idempotencyKey: "starter:" + draft.id,
+          config, idempotencyKey: "starter:" + draft.id + ":" + input.requestId,
         });
         return { agentId: next.id };
       }

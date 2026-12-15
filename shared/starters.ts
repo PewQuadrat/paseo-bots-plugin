@@ -29,6 +29,16 @@ export const staleDraft = (config: StarterConfig, draft: StarterDraft) => {
   const latest = config.items.find(x => x.id === before.id);
   return !latest || latest.content !== before.content || latest.name !== before.name;
 };
+export function retryStarter(config: StarterConfig, attempt: { revision: number; id: string }) {
+  return attempt.revision === config.revision ? config.items.find(x => x.id === attempt.id) : undefined;
+}
+export type StarterEdit = { version: number; revision: number; item: Command };
+export function reviewEditProblem(config: StarterConfig, draft: StarterDraft, edit: StarterEdit) {
+  const id = draft.before?.id;
+  if (id && !config.items.some(x => x.id === id)) return "starterDeleted";
+  if (draft.status !== "pending" || draft.version !== edit.version || config.revision !== edit.revision) return "starterStale";
+  return problem(replaceStarter(config.items, edit.item, id));
+}
 const scope = z.object({ owner: z.string().regex(/^(team|bot):[^:]+$/), hostId: z.string().optional() });
 const chat = scope.extend({ agentId: z.string().min(1) });
 const revision = z.number().int().nonnegative();
@@ -41,7 +51,7 @@ export const starterRpc = defineRpc({
     scope.extend({ op: z.literal("save"), revision, items: z.array(command) }),
     chat.extend({ op: z.literal("intro") }),
     chat.extend({ op: z.literal("send"), revision, id: z.string().uuid() }),
-    review.extend({ op: z.literal("open") }),
+    review.extend({ op: z.literal("open"), requestId: z.string().min(1).max(80) }),
     review.extend({ op: z.literal("review") }),
     review.extend({ op: z.literal("discard"), version: revision }),
     review.extend({ op: z.literal("confirm"), version: revision, revision }),

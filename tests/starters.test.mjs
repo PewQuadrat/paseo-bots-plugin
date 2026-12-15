@@ -93,3 +93,21 @@ test("draft publication waits for the reply, recovers after restart and skips al
   await store.published(draft.id);
   assert.equal((await createStarters(root).unpublished("a")).length, 0);
 });
+test("a retry cannot send a changed command and review edits keep the original two revisions", async t => {
+  const { retryStarter, reviewEditProblem } = await import("../shared/starters.ts");
+  const { store } = await setup(t);
+  const config = await store.save(bot, 0, [first]);
+  const item = config.items[0];
+  const draft = await store.propose(bot, "main", other, item.id);
+  const attempt = { revision: config.revision, id: item.id };
+  const edit = { revision: config.revision, version: draft.version, item: other };
+  assert.deepEqual(retryStarter(config, attempt), item);
+  assert.equal(reviewEditProblem(config, draft, edit), undefined);
+  const { draft: revised } = await store.review(bot, "main", draft.id, "revise", 1, 1, { name: "", content: "New" });
+  assert.equal(reviewEditProblem(config, revised, edit), "starterStale");
+  const changed = await store.save(bot, 1, [{ ...item, content: "Other action" }]);
+  assert.equal(retryStarter(changed, attempt), undefined);
+  assert.equal(reviewEditProblem(changed, draft, edit), "starterStale");
+  const deleted = await store.save(bot, 2, []);
+  assert.equal(reviewEditProblem(deleted, draft, edit), "starterDeleted");
+});

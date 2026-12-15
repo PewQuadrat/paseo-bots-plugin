@@ -3,7 +3,7 @@ import { View } from "react-native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type PluginTimelineItemProps, useHosts, useRpc, useTranslation } from "@getpaseo/plugin/client";
 import { Modal } from "@getpaseo/plugin/client/ui";
-import { problem, replaceStarter, staleDraft, starterRpc, starterTitle, type Command } from "../shared/starters";
+import { reviewEditProblem, type StarterEdit, staleDraft, starterRpc, starterTitle } from "../shared/starters";
 import { useAssistantData, useAssistantList } from "./data";
 import { messages } from "./strings";
 import { StarterOpening } from "./starter-opening";
@@ -64,10 +64,11 @@ function StarterReview({ theme, hostId, owner, agentId, draftId, name, avatar, n
   const { t } = useTranslation(messages);
   const invoke = useRpc(starterRpc);
   const cache = useQueryClient();
-  const [editing, edit] = useState<Command>();
+  const [editing, edit] = useState<StarterEdit>();
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const lock = useRef(false);
+  const opening = useRef<string | null>(null);
   const scope = { owner, agentId, draftId };
   const query = useQuery({ queryKey: ["starters", hostId, owner, "review", agentId, draftId],
     queryFn: () => invoke({ op: "review", ...scope }), retry: false });
@@ -80,16 +81,21 @@ function StarterReview({ theme, hostId, owner, agentId, draftId, name, avatar, n
   const { revision, items } = config;
   const latest = before && items.find(x => x.id === before.id);
   const stale = staleDraft(config, draft);
-  const issue = before && !latest ? "starterDeleted" : problem(replaceStarter(items, after, before?.id));
+  const issue = reviewEditProblem(config, draft, { version, revision, item: after });
   async function act(op: "confirm" | "revise" | "discard" | "open", item = after) {
     if (lock.current) return;
     lock.current = true;
     setPending(true);
     setError("");
     try {
-      const response = await invoke({ ...scope, op, version, revision, item });
+      const response = op === "open"
+        ? await invoke({ ...scope, op, requestId: opening.current ??= Date.now() + "-" + Math.random().toString(36).slice(2) })
+        : await invoke({ ...scope, op, version, revision, item });
       if (response.error) setError(response.error);
-      if (response.agentId) navigate(response.agentId);
+      if (response.agentId) {
+        opening.current = null;
+        navigate(response.agentId);
+      }
       if (!response.error || response.error === "starterStale") edit(undefined);
       await cache.invalidateQueries({ queryKey: ["starters", hostId, owner] });
     } catch { setError("starterUnavailable"); }
@@ -110,7 +116,7 @@ function StarterReview({ theme, hostId, owner, agentId, draftId, name, avatar, n
       <ActionBar>
         <Button theme={theme} label={t("starterDiscard")} disabled={pending} onPress={() => void act("discard")} />
         {issue === "starterFull" ? <Button theme={theme} primary label={t("starterManage")} onPress={() => open()} /> : issue !== "starterDeleted" && <Button theme={theme} label={t("teamEdit")} disabled={pending}
-          onPress={() => { setError(""); edit(after); }} />}
+          onPress={() => { setError(""); edit({ version, revision, item: after }); }} />}
         {!issue && <Button theme={theme} primary label={t(stale ? "starterCompare" : "starterConfirm")}
           busy={pending} onPress={() => void act(stale ? "revise" : "confirm")} />}
       </ActionBar>
@@ -122,12 +128,12 @@ function StarterReview({ theme, hostId, owner, agentId, draftId, name, avatar, n
     {editing && <Modal open title={t("teamEdit")} onOpenChange={v => { if (!v) edit(undefined); }}>
       <Modal.Content contentContainerStyle={{ padding: 16, gap: 12 }}>
         <ModalText theme={theme} muted>{t("starterDraftHint")}</ModalText>
-        <StarterFields theme={theme} item={editing} change={item => { setError(""); edit(item); }} pending={pending}
+        <StarterFields theme={theme} item={editing.item} change={item => { setError(""); edit({ ...editing, item }); }} pending={pending}
           error={error ? t(error as "starterUnavailable") : undefined} cancel={() => edit(undefined)}
           done={() => {
-            const issue = problem(replaceStarter(items, editing, before?.id));
+            const issue = reviewEditProblem(config, draft, editing);
             if (issue) setError(issue);
-            else void act("revise", editing);
+            else void act("revise", editing.item);
           }} />
       </Modal.Content>
     </Modal>}
