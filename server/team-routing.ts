@@ -53,6 +53,19 @@ export function discussion(team: string, main: string): Discussion {
 export function enqueue(d: Discussion, t: Task, to: string, text: string, from?: string, question?: string) {
   d.queue.push({ id: randomUUID(), at: Date.now(), taskId: t.id, to, from, text, question, state: "pending" });
 }
+export function historyOffset(d: Discussion, id: string) {
+  const offset = d.reading[id] ?? d.seen[id] ?? 0;
+  for (let i = d.posts.length - 1; i >= offset; i--) {
+    if (d.posts[i].agentId !== id) return offset;
+  }
+  // A handoff or decision can change task state without advancing this agent's cursor.
+  if (d.reading[id] !== undefined) return;
+  const active = (item: Delivery | Wake) => item.state === "sending" || item.state === "accepted";
+  const notified = id === d.main
+    ? d.wakes.some(active)
+    : d.queue.some(q => q.from && d.children[q.to] === id && active(q));
+  if (notified) return offset;
+}
 // Paseo folds timeline items added during a main turn into the tool transcript.
 export function pendingRows(d: Discussion) {
   if (d.turns[d.main]) return [];

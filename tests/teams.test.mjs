@@ -347,3 +347,105 @@ test("Team settings validate provider choices before saving and keep them out of
   assert.deepEqual((await rpc({ op: "list" }, paseo)).teams[0].agentConfig, agentConfig);
   assert.equal((await update(null)).team.agentConfig, null);
 });
+
+test("Team history is incremental, scoped to the receiving agent and committed only on success", async t => {
+  const { installTeams } = await import("../server/teams.ts");
+  const { writeJson } = await import("../server/json-file.ts");
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = await mkdtemp(join(tmpdir(), "team-history-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const team = { ...draft, id: "team", workspace: "w", version: 1, memoryEnabled: false };
+  const d = discussion(team.id, "main");
+  d.children = { a: "writer", b: "reader" };
+  const [task] = dispatch(d, [{ member: "a", task: "Review" }], members);
+  await writeJson(join(root, "teams.json"), { teams: [team], sessions: [d], drafts: [] });
+  let rpc;
+  const api = installTeams({ handle(_, fn) { rpc = input => fn(input, { paseo: {} }); } }, {
+    root: Promise.resolve(root), list: async () => members, signal: AbortSignal.abort(),
+  });
+  async function open(id, provider) {
+    const member = id === "main" ? null : id === "writer" ? "a" : "b";
+    const cwd = join(root, "bots", "teams", team.id, ...(member ? ["main", member] : []));
+    const agent = { id, cwd, provider, background: !!member, workspaceId: "w" };
+    const paseo = { agents: { ref: () => ({ refresh: async () => ({ agent }) }) } };
+    const request = { ...agent, agentId: id, labels: {}, tools: [] };
+    await api.prepare(request, paseo, [], { name: "bot_starters" });
+    return async (input = {}) => JSON.parse((await request.tools.find(x => x.name === "team_history")
+      .execute(input, { agent, paseo })).text);
+  }
+  const main = await open("main", "future-provider");
+  const writer = await open("writer", "claude");
+  const reader = await open("reader", "future-provider");
+  await api.before({}, "main", "one");
+  assert.deepEqual(await main(), { unchanged: true });
+  assert.deepEqual(await writer(), { unchanged: true });
+  const post = text => api.event({}, "writer", live => publish(live, members, "a", text,
+    { taskId: task.id, action: "comment", text }));
+  await post("First");
+  assert.deepEqual(await writer(), { unchanged: true });
+  const results = await Promise.all([main(), main()]);
+  assert.deepEqual(results.flatMap(r => r.posts ?? []).map(p => p.text), ["First"]);
+  assert.equal((await reader()).posts.length, 1);
+  await api.after({}, "main", "one", { kind: "failed", error: { message: "interrupted" } });
+  await api.before({}, "main", "two");
+  assert.deepEqual((await main()).posts.map(p => p.text), ["First"]);
+  await post("Second");
+  assert.deepEqual((await main()).posts.map(p => p.text), ["Second"]);
+  await api.after({}, "main", "two", { kind: "completed" });
+  await api.before({}, "main", "three");
+  assert.deepEqual(await main({ after: 0 }), { unchanged: true });
+  await api.event({}, "main", live => {
+    live.tasks[0].state = "failed";
+    decide(live);
+    live.wakes[0].state = "accepted";
+  });
+  const exception = await main();
+  assert.deepEqual(exception.posts, []);
+  assert.equal(exception.tasks[0].state, "failed");
+  assert.deepEqual(await main(), { unchanged: true });
+  await api.event({}, "writer", live => {
+    live.tasks[0].state = "working";
+    live.wakes[0].state = "done";
+    for (let i = 0; i < 31; i++) publish(live, members, "a", "batch",
+      { taskId: task.id, action: "comment", text: String(i) });
+  });
+  assert.deepEqual(await main({ after: 33 }), { unchanged: true });
+  const first = await main();
+  assert.deepEqual([first.posts.length, first.posts[0].seq, first.more], [30, 3, true]);
+  const last = await main({ after: 32 });
+  assert.deepEqual([last.posts.length, last.posts[0].seq, last.more], [1, 33, false]);
+  assert.deepEqual(await main(), { unchanged: true });
+  await api.event({}, "main", live => {
+    live.tasks[0].state = "failed";
+    live.seen.reader = live.posts.length;
+    delete live.reading.reader;
+  });
+  assert.deepEqual(await rpc({ op: "retry", id: task.id, main: "main", version: 0, target: "b" }), {});
+  await api.event({}, "reader", live => { live.queue.at(-1).state = "accepted"; });
+  const transfer = await reader();
+  assert.equal(transfer.tasks?.[0].owner, "b");
+  assert.deepEqual(transfer.posts, []);
+  assert.deepEqual(await reader(), { unchanged: true });
+});
+
+test("only active deliveries signal a handoff or a summary when there are no unread posts", async () => {
+  const { historyOffset } = await import("../server/team-routing.ts");
+  const { d, send } = setup();
+  d.children = { a: "writer", b: "reader" };
+  d.queue[0].state = "accepted";
+  assert.equal(historyOffset(d, "writer"), undefined);
+  send("a", "handoff", { target: "b" });
+  d.seen.reader = 1;
+  assert.equal(historyOffset(d, "reader"), undefined);
+  d.queue.at(-1).state = "sending";
+  assert.equal(historyOffset(d, "reader"), 1);
+  d.reading.reader = 1;
+  assert.equal(historyOffset(d, "reader"), undefined);
+  d.seen.main = 1;
+  d.wakes.push({ id: "notify", keys: ["1:summary"], state: "accepted" });
+  assert.equal(historyOffset(d, "main"), 1);
+  d.wakes[0].state = "done";
+  assert.equal(historyOffset(d, "main"), undefined);
+});
