@@ -90,6 +90,7 @@ export function createReviewTimeline(root: Promise<string>) {
     }
 
     let live = new Map<string, ReviewRow>();
+    let hostReadable = true;
     if (!readable || waiting) {
       const ids = readable ? new Set(updates.flatMap((change) =>
         "row" in change ? [change.row.id] : [change.anchorId, change.receipt.id])) : undefined;
@@ -99,7 +100,8 @@ export function createReviewTimeline(root: Promise<string>) {
         console.warn("Could not read review receipts from the host", error);
         // A newly allocated draft ID cannot overwrite an existing anchor.
         if (update && "row" in update && update.row.state === "pending") await appendWithRetry(chat, update.row);
-        return;
+        if (!readable) return;
+        hostReadable = false;
       }
     }
 
@@ -138,6 +140,7 @@ export function createReviewTimeline(root: Promise<string>) {
         console.warn("Could not save review receipt", error);
       }
     }
+    if (!hostReadable) return;
     // Publish anchors first so projected child rows always have a group.
     const changed = [...changes.values()];
     for (const row of [...changed.filter(({ anchorId }) => !anchorId), ...changed.filter(({ anchorId }) => anchorId)]) {
@@ -147,6 +150,7 @@ export function createReviewTimeline(root: Promise<string>) {
   }
 
   function mergeRow(saved: ReviewRow, live?: ReviewRow): ReviewRow {
+    if (live?.anchorId && live.anchorId !== saved.anchorId && saved.state !== "anchor") return live;
     if (live?.state === "anchor" || (live && saved.state === "anchor")) {
       const anchor = live.state === "anchor" ? live : saved;
       const receipts = groupReceipts(anchorReceipts(live), anchorReceipts(saved));
@@ -161,15 +165,20 @@ export function createReviewTimeline(root: Promise<string>) {
       serialize(() => write(chat, { anchorId, receipt })),
     restore: (chat: Chat) => serialize(async () => {
       await write(chat);
-      const saved = await read(await file(chat.id));
-      const live = await hostRows(chat, new Set(saved.map(({ id }) => id)));
-      const reconciled = saved.map((row) => mergeRow(row, live.get(row.id)));
+      const path = await file(chat.id);
+      const saved = await read(path);
+      const ids = new Set(saved.map(({ id }) => id));
+      const live = await hostRows(chat, ids);
+      const movedAnchors = new Set([...live.values()].flatMap(({ anchorId }) =>
+        anchorId && !ids.has(anchorId) ? [anchorId] : []));
+      const anchors = await hostRows(chat, movedAnchors);
+      const reconciled = [...saved.map((row) => mergeRow(row, live.get(row.id))), ...anchors.values()];
       if (!isDeepStrictEqual(saved, reconciled)) {
-        await writeJson(await file(chat.id), reconciled)
+        await writeJson(path, reconciled)
           .catch((error) => console.warn("Could not save reconciled review receipts", error));
       }
       for (const row of reconciled) {
-        if (!isDeepStrictEqual(live.get(row.id), row)) await append(chat, row);
+        if (!isDeepStrictEqual(live.get(row.id) ?? anchors.get(row.id), row)) await append(chat, row);
       }
     }).catch((error) => console.warn("Could not restore review timeline", chat.id, error)),
   };

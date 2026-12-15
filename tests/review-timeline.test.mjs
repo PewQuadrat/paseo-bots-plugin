@@ -245,3 +245,64 @@ test("after a failed local write, restore persists the complete group delivered 
   assert.equal(items.get("queue").kind, REVIEW_KIND);
   assert.deepEqual(items.get("queue").data.receipts, [first, second]);
 });
+
+test("deferred resolutions persist after disk recovery while the host remains unreadable", async (t) => {
+  const { createReviewTimeline } = await import("../server/review-timeline.ts");
+  const root = await mkdtemp(join(tmpdir(), "bot-review-disk-recovered-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, "review-timeline", createHash("sha256").update("origin").digest("hex") + ".json");
+  const first = { id: "queue", name: "First", state: "confirmed" };
+  const second = { id: "second", name: "Second", state: "discarded" };
+  const third = { id: "third", name: "Third", state: "confirmed" };
+  const saved = { id: "queue", name: "", state: "anchor", receipts: [first] };
+  const sent = [];
+  const chat = { id: "origin", timeline: {
+    async append({ data }) { sent.push(data); },
+    async refetch() { return { error: "Timeline unavailable" }; },
+  } };
+  await mkdir(file, { recursive: true });
+  const reviews = createReviewTimeline(Promise.resolve(root));
+  await reviews.resolve(chat, "queue", second);
+  await rm(file, { recursive: true });
+  await writeFile(file, JSON.stringify([saved]));
+  await reviews.resolve(chat, "queue", third);
+  assert.deepEqual(sent, []);
+  const persisted = JSON.parse(await readFile(file, "utf8"));
+  assert.deepEqual(persisted.find(({ id }) => id === "queue").receipts, [first, second, third]);
+
+  chat.timeline.refetch = async () => ({ entries: [] });
+  await createReviewTimeline(Promise.resolve(root)).restore(chat);
+  assert.deepEqual(sent.find(({ id }) => id === "queue").receipts, [first, second, third]);
+});
+
+test("restore follows a moved child to its host anchor and persists the full group", async (t) => {
+  const { createReviewTimeline } = await import("../server/review-timeline.ts");
+  const { REVIEW_KIND } = await import("../shared/bots.ts");
+  const root = await mkdtemp(join(tmpdir(), "bot-review-moved-child-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, "review-timeline", createHash("sha256").update("origin").digest("hex") + ".json");
+  const first = { id: "first", name: "First", state: "confirmed" };
+  const second = { id: "second", name: "Second", state: "discarded" };
+  const saved = { ...first, anchorId: "old-queue" };
+  const child = { ...first, anchorId: "new-queue" };
+  const anchor = { id: "new-queue", name: "", state: "anchor", receipts: [first, second] };
+  await mkdir(join(root, "review-timeline"));
+  await writeFile(file, JSON.stringify([saved]));
+  const item = (data) => ({ item: { type: "plugin", id: data.id, kind: REVIEW_KIND, version: 1, data } });
+  const sent = [];
+  let anchorVisible = true;
+  const chat = { id: "origin", timeline: {
+    async append({ data }) { sent.push(data); },
+    async refetch({ direction }) {
+      if (direction === "tail") return { entries: [item(child)], hasOlder: anchorVisible, startCursor: "previous" };
+      return { entries: [item(anchor)], hasOlder: false };
+    },
+  } };
+  await createReviewTimeline(Promise.resolve(root)).restore(chat);
+  assert.deepEqual(sent, []);
+  assert.deepEqual(JSON.parse(await readFile(file, "utf8")), [child, anchor]);
+
+  anchorVisible = false;
+  await createReviewTimeline(Promise.resolve(root)).restore(chat);
+  assert.deepEqual(sent, [anchor]);
+});
