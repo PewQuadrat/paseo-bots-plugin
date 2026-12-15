@@ -187,7 +187,7 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader) {
   const queueFor = createKeyedSerialQueue<string>();
 
   function botDir(botId: string) {
-    return join(root, "bots", botId);
+    return botId.startsWith("team:") ? join(root, "team-memory", botId.slice(5)) : join(root, "bots", botId);
   }
   function memoriesFile(botId: string) {
     return join(botDir(botId), "memories.json");
@@ -197,7 +197,7 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader) {
   }
 
   async function migrateLegacy(botId: string): Promise<Memory[]> {
-    if (!legacyStore) return [];
+    if (!legacyStore || botId.startsWith("team:")) return [];
     let legacyBot: Assistant;
     try {
       legacyBot = await legacyStore.get(botId);

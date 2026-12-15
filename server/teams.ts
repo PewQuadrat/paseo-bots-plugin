@@ -32,6 +32,7 @@ import {
   finishDelivery,
   dispatch,
   publish,
+  pendingRows,
   enqueue,
   pause,
   reconcile,
@@ -45,6 +46,7 @@ type State = { teams: Team[]; sessions: Discussion[]; drafts: Draft[] };
 type Dependencies = {
   root: Promise<string>;
   list(): Promise<Assistant[]>;
+  memory(id: string): Promise<{ tools: PluginSessionOpenRequest["tools"]; prompt: string }>;
   workspace(p: PaseoApi, cwd: string): Promise<{ id: string }>;
   cancel(id: string): Promise<void>;
   canDraft(p: PaseoApi, id: string, bot: string): Promise<boolean>;
@@ -57,21 +59,21 @@ const valid = <T>(value: T | null | undefined): T => {
   if (!value) throw Error("teamInvalid");
   return value;
 };
-const progress = ({ main, team, tasks, children, approvals, latest, unread, turns, wakes }: Discussion): Progress => ({
-  main,
-  team,
-  tasks,
-  children,
-  approvals,
-  latest,
-  unread,
-  running: !!turns[main],
-  uncertain: wakes.some((w) => w.state === "unknown"),
-});
+function progress({ main, team, tasks, children, approvals, latest, unread, turns, wakes, queue }: Discussion): Progress {
+  return {
+    main, team, tasks, children, approvals, latest, unread,
+    bubbles: queue.flatMap(({ id, taskId, to, at, postId, state }) => at ? [{
+      id, taskId, member: to, at, postId, inactive: state === "stopped" || state === "done",
+    }] : []),
+    running: !!turns[main],
+    uncertain: wakes.some((w) => w.state === "unknown"),
+  };
+}
 const identity = (d: Discussion, id: string) => Object.keys(d.children).find((key) => d.children[key] === id);
 const locate = (s: State, id: string) => s.sessions.find((d) => d.main === id || identity(d, id));
 const current = (s: State, id: string) => valid(s.teams.find((t) => t.id === id));
 const proposal = profileSchema
+  .omit({ agentConfig: true })
   .partial()
   .extend({ firstTask: z.string().optional(), missing: z.array(z.string()).optional(), version: z.number().optional() });
 export function installTeams(server: PluginServerContext, deps: Dependencies) {
@@ -84,7 +86,7 @@ export function installTeams(server: PluginServerContext, deps: Dependencies) {
   const path = async (id: string) => join(await deps.root, "bots", "teams", id);
   const childPath = async (d: Discussion, bot: string) => join(await path(d.team), d.main, bot);
   const handle = (p: PaseoApi, id: string) => p.agents.ref(id);
-  async function append(p: PaseoApi, main: string, id: string, kind: "post" | "intro" | "progress" | "draft") {
+  async function append(p: PaseoApi, main: string, id: string, kind: "post" | "intro" | "member" | "draft") {
     const timeline = handle(p, main).timeline;
     const row = { type: "plugin" as const, id, kind: TEAM_ROW, version: 1, data: { kind, id } };
     if ((await missingTimelineItems(timeline, TEAM_ROW, [row])).length) await timeline.append(row);
@@ -105,7 +107,9 @@ export function installTeams(server: PluginServerContext, deps: Dependencies) {
         if (existing && !existing.archivedAt && existing.cwd === cwd) return existing.id;
       }
       const workspace = await deps.workspace(p, cwd);
-      const config = await selectAgentConfig(p.providers, cwd);
+      const config = team.agentConfig
+        ? await resolveAgentSelection(p, cwd, team.agentConfig)
+        : await selectAgentConfig(p.providers, cwd);
       await change((s) => {
         current(s, id).workspace = workspace.id;
         return true;
@@ -160,12 +164,16 @@ export function installTeams(server: PluginServerContext, deps: Dependencies) {
       roster = active(bots, t);
     const bot = member ? bots.find((b) => b.id === member && roster.some((m) => m.id === member)) : undefined;
     if (member && !bot) return true;
-    for (const tool of [history, bot ? message : assign, ...(bot ? skills : [starter])])
+    const memory = !member && t.memoryEnabled !== false && !request.background && !request.labels["paseo.parent-agent-id"]
+      && t.workspace && t.workspace === request.workspaceId && (!d.closed || request.reason === "resume")
+      ? await deps.memory(t.id) : undefined;
+    for (const tool of [history, bot ? message : assign, ...(bot ? skills : [starter]), ...(memory?.tools ?? [])])
       if (!request.tools.some((x) => x.name === tool.name)) request.tools.push(tool);
     const marker = "Paseo Team " + t.id + " v" + t.version;
     const system = [
       marker,
       ...(bot ? [] : [starterGuidance]),
+      ...(memory ? [memory.prompt] : []),
       t.name,
       t.instructions,
       "Available member IDs: " + JSON.stringify(roster.map(({ id, name }) => ({ id, name }))),
@@ -369,6 +377,12 @@ export function installTeams(server: PluginServerContext, deps: Dependencies) {
       if (draft.teamId) return { team: current(state, draft.teamId) };
       if (!(await deps.canDraft(p, draft.agentId, draft.botId))) throw Error("teamInvalid");
     }
+    const selection = op === "confirm" ? state.drafts.find(x => x.id === id)?.agentConfig : input.profile?.agentConfig;
+    if (selection && ["save", "update", "confirm"].includes(op)) {
+      const existing = op === "save" && id ? current(state, id) : undefined;
+      if (!existing || JSON.stringify(existing.agentConfig) !== JSON.stringify(selection))
+        await resolveAgentSelection(p, existing ? await path(existing.id) : await deps.root, selection);
+    }
     const cancel: { d: Discussion; ids: string[] }[] = [];
     const result = await change<TeamResult>((s) => {
       const session = s.sessions.find((x) => x.main === main);
@@ -423,7 +437,7 @@ export function installTeams(server: PluginServerContext, deps: Dependencies) {
         draft.version++;
         if (op === "update") {
           const fields = validateTeam(valid(input.profile), bots);
-          draft.changes = (["name", "members", "instructions"] as const).filter(
+          draft.changes = (["name", "members", "instructions", "agentConfig"] as const).filter(
             (key) => JSON.stringify(draft![key]) !== JSON.stringify(fields[key]),
           );
           Object.assign(draft, fields, { missing: [], status: "pending" });
@@ -483,7 +497,7 @@ export function installTeams(server: PluginServerContext, deps: Dependencies) {
     return result ?? {};
   }
   server.handle(teamRpc, async (input, { paseo }) =>
-    rpc(input, paseo).catch((e) => ({ error: String(e.message).startsWith("team") ? e.message : "teamUnavailable" })),
+    rpc(input, paseo).catch((e) => ({ error: /^(team|BOT_)/.test(e.message) ? e.message : "teamUnavailable" })),
   );
   async function child(p: PaseoApi, d: Discussion, bot: Assistant) {
     const cwd = await childPath(d, bot.id);
@@ -530,16 +544,13 @@ export function installTeams(server: PluginServerContext, deps: Dependencies) {
       await append(p, main, main, "intro");
       await update((d) => (d.intro = true));
     }
-    for (const post of d.posts)
-      if (!post.sent) {
-        await append(p, main, post.id, "post");
-        await update((d) => (valid(d.posts.find((x) => x.id === post.id)).sent = true));
-      }
-    for (const batch of new Set(d.tasks.map((t) => t.batch))) {
-      const key = d.tasks.findLast((t) => t.batch === batch)?.id;
-      if (!key || d.turns[main] || d.displayed.includes(key)) continue;
-      await append(p, main, key, "progress");
-      await update((d) => d.displayed.push(key));
+    for (const { id, kind } of pendingRows(d)) {
+      await append(p, main, id, kind);
+      await update((d) => {
+        if (kind === "member") d.displayed.push(id);
+        else valid(d.posts.find(x => x.id === id)).sent = true;
+        return true;
+      });
     }
     if (d.paused) return;
     const bots = await deps.list();
@@ -824,7 +835,20 @@ export function installTeams(server: PluginServerContext, deps: Dependencies) {
   async function tag(cwd: string, workspace: string | null) {
     if (!workspace || !cwd?.includes(join("bots", "teams") + sep)) return;
     const t = (await read()).teams.find((x) => x.workspace === workspace);
-    if (t && cwd === (await path(t.id))) return t.id;
+    if (t && cwd === (await path(t.id))) return t;
+  }
+  async function memoryTeam(id: string, enabled?: boolean) {
+    function lookup(s: State) {
+      const team = s.teams.find(t => t.id === id && !t.archivedAt);
+      if (!team) throw Error("ASSISTANT_NOT_FOUND");
+      return team;
+    }
+    if (enabled === undefined) return lookup(await read());
+    return valid(await change(s => {
+      const team = lookup(s);
+      team.memoryEnabled = enabled;
+      return team;
+    }));
   }
   async function activeTeam(id: string) {
     return (await read()).teams.some(t => t.id === id && !t.archivedAt);
@@ -835,5 +859,5 @@ export function installTeams(server: PluginServerContext, deps: Dependencies) {
     const team = d && s.teams.find(t => t.id === d.team && !t.archivedAt && t.workspace === workspaceId);
     if (team && cwd === await path(team.id)) return team.id;
   }
-  return { created: kick, activeTeam, mainTeam, showDraft, tag, prepare, proposal, propose, before, after, event, archive, remove, member, recover };
+  return { created: kick, memoryTeam, activeTeam, mainTeam, showDraft, tag, prepare, proposal, propose, before, after, event, archive, remove, member, recover };
 }

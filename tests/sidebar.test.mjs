@@ -1131,3 +1131,48 @@ test("a successful Hub run identifies the outcome and start time alongside the a
   assert.match(markup, /Release.*scheduleRunSucceeded.*All checks passed.*aria-label="hubRunLink"/);
   assert.ok(markup.includes(new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" }).format(new Date(startedAt))));
 });
+
+test("a member bubble opens its own session during generation and renders the public reply in place", async () => {
+  const { TeamRow } = loadModule(resolve(import.meta.dirname, "../client/teams"));
+  const sdk = stubs["@getpaseo/plugin/client"];
+  const original = sdk.useRpc;
+  const client = new QueryClient();
+  const visits = [];
+  const task = { id: "task", owner: "primary", state: "working" };
+  const bubble = { id: "delivery", taskId: task.id, member: "primary", at: 100 };
+  client.setQueryData(["assistants", "list"], { bots: [fixture] });
+  sdk.useRpc = () => async input => {
+    assert.equal(input.op, "child");
+    assert.equal(input.main, "main");
+    return { main: input.target };
+  };
+  const render = (state, postId) => {
+    client.setQueryData(["teams", "host"], {
+      teams: [{ id: "team", members: ["primary", "other"] }],
+      sessions: [{ main: "main", team: "team", approvals: {}, children: { primary: "one", other: "two" },
+        tasks: [{ ...task, state }], bubbles: [{ ...bubble, postId }] }],
+    });
+    return renderToStaticMarkup(createElement(QueryClientProvider, { client },
+      createElement(TeamRow, { host: { id: "host" }, theme, agentId: "main", item: { data: { kind: "member", id: "delivery" } },
+        navigate: id => visits.push(id) })));
+  };
+  try {
+    pressHandlers.clear();
+    assert.match(render("working"), /teamWorking/);
+    await pressHandlers.get("Ally · teamDetails")();
+    assert.deepEqual(visits, ["one"]);
+    const stopped = render("stopped");
+    assert.match(stopped, /teamResume/);
+    assert.doesNotMatch(stopped, /teamWorking/);
+    client.setQueryData(["team-row", "host", "main", "response"], {
+      post: { id: "response", agentId: "one", author: fixture, at: 200, text: "Review ready" },
+    });
+    const completed = render("complete", "response");
+    assert.equal(completed.match(/Review ready/g)?.length, 1);
+    assert.doesNotMatch(completed, /teamWorking/);
+  } finally {
+    sdk.useRpc = original;
+    pressHandlers.clear();
+    client.clear();
+  }
+});

@@ -58,3 +58,15 @@ export function toHex({ hue, saturation, value }: Hsv): string {
   }
   return ("#" + channel(5) + channel(3) + channel(1)).toUpperCase();
 }
+
+// Paseo 0.21 exposes surface0–2 to plugins. Match its built-in palettes until surface3 is available.
+const chatSurfaces: Record<string, string> = {
+  "#ffffff/#f4f4f5": "#e4e4e7", "#181b1a/#272a29": "#434645",
+  "#18181b/#27272a": "#3f3f46", "#161820/#252731": "#3c3e4c",
+  "#1f1f1e/#2f2d2b": "#4a4745", "#282c34/#383c48": "#4a4f5e",
+  "#222222/#2f2e2c": "#42403c", "#000000/#181818": "#303030",
+};
+
+export function chatSurface({ surface0, surface2, surface3 }: { surface0: string; surface2: string; surface3?: string }) {
+  return surface3 ?? chatSurfaces[(surface0 + "/" + surface2).toLowerCase()] ?? surface2;
+}

@@ -5,6 +5,8 @@ type Delivery = {
   id: string;
   taskId: string;
   to: string;
+  at?: number;
+  postId?: string;
   from?: string;
   text: string;
   state: "pending" | "sending" | "accepted" | "done" | "unknown" | "stopped";
@@ -49,7 +51,16 @@ export function discussion(team: string, main: string): Discussion {
   };
 }
 export function enqueue(d: Discussion, t: Task, to: string, text: string, from?: string, question?: string) {
-  d.queue.push({ id: randomUUID(), taskId: t.id, to, from, text, question, state: "pending" });
+  d.queue.push({ id: randomUUID(), at: Date.now(), taskId: t.id, to, from, text, question, state: "pending" });
+}
+// Paseo folds timeline items added during a main turn into the tool transcript.
+export function pendingRows(d: Discussion) {
+  if (d.turns[d.main]) return [];
+  const displayed = new Set(d.displayed);
+  return [
+    ...d.queue.flatMap(({ id, at }) => at && !displayed.has(id) ? [{ id, at, kind: "member" as const }] : []),
+    ...d.posts.filter(p => !p.sent).map(({ id, at }) => ({ id, at, kind: "post" as const })),
+  ].sort((a, b) => a.at - b.at);
 }
 export function dispatch(d: Discussion, items: { member: string; task: string; role?: string }[], members: Face[]) {
   if (members.length < MIN_TEAM_MEMBERS) throw Error("teamMembersRequired");
@@ -207,6 +218,12 @@ export function publish(d: Discussion, members: Face[], from: string, turn: stri
     for (const q of d.queue) if (q.taskId === t.id && q.state === "pending") q.state = "stopped";
   } else if (action === "escalate") {
     pause(d, t, "decision", text);
+  }
+  const delivery = d.queue.find(q => q.at && !q.postId && q.to === from && q.taskId === t.id &&
+    q.question === question?.id && ["sending", "accepted", "unknown"].includes(q.state));
+  if (delivery) {
+    delivery.postId = post.id;
+    post.sent = true;
   }
   d.posts.push(post);
   d.latest = d.unread = post.id;

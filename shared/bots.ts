@@ -12,6 +12,7 @@ export const defaultBotColor = "#83CBAC";
 export const portraitChoices = ["bean", "square", "cushion", "bun", "diamond", "arch", "riverStone", "pudding"] as const;
 const portrait = z.enum(portraitChoices);
 const botId = z.string().regex(/^(?:primary|[0-9a-f-]{36})$/);
+const memoryOwner = z.union([botId, z.templateLiteral(["team:", z.uuid()])]);
 const id = z.string().min(1).max(160);
 const storedName = z.string().min(1).max(80).refine((value) => value.trim().length > 0);
 const name = z.string().trim().pipe(storedName);
@@ -163,6 +164,7 @@ export const memoryAction = z.discriminatedUnion("action", [
   memForgetInput.omit({ target: true }).extend({ action: z.literal("forget"), id }),
   memForgetInput.omit({ target: true, permanent: true }).extend({ action: z.literal("restore"), id }),
   z.object({ action: z.literal("reset-cache") }),
+  z.object({ action: z.literal("set-enabled"), enabled: z.boolean() }),
 ]);
 
 export const memLsInput = z.object({
@@ -280,7 +282,7 @@ export const assistantRpc = defineRpc({
         z.strictObject({ action: z.literal("auth-notice"), agentId: id, serverIds: z.array(z.uuid()).nonempty() }), mcpSettingsChange]) }),
     z.object({ op: z.literal("open"), id: botId, hostId: id.optional() }),
     z.object({ op: z.literal("viewed"), id: botId, agentId: id, resultId: id, hostId: id.optional() }),
-    z.object({ op: z.literal("memory"), id: botId, change: memoryAction, hostId: id.optional() }),
+    z.object({ op: z.literal("memory"), id: memoryOwner, change: memoryAction, hostId: id.optional() }),
     z.object({ op: z.literal("skills"), id: botId, change: skillAction, hostId: id.optional() }),
     z.object({ op: z.literal("mail-settings"), id: botId.optional(), hostId: id.optional(), change: mailChange }),
     z.object({ op: z.literal("mail"), id: botId, hostId: id.optional(), change: mailChange }),
@@ -291,6 +293,7 @@ export const assistantRpc = defineRpc({
   ]),
   output: z.object({
     agentOptions: agentOptions.optional(), bots: z.array(bot).optional(), bot: bot.optional(), agent: agentRef.optional(), memories: z.array(memory).optional(),
+    memoryEnabled: z.boolean().optional(),
     skills: z.array(skill).optional(), tasks: z.array(task).optional(), error: z.string().optional(),
     mcpServers: z.array(mcpSettingsEntry).optional(), mcpStatus: mcpStatus.optional(),
     mcpNoticeNames: z.array(z.string()).optional(),
@@ -306,6 +309,7 @@ export const assistantRpc = defineRpc({
   }),
 });
 const changeTarget = z.union([z.literal("list"),
+  z.object({ id: memoryOwner, area: z.literal("details"), hostId: id.optional() }),
   z.object({ id: botId, area: z.enum(["profile", "details", "skills", "tasks", "mcp"]), hostId: id.optional() }),
 ]);
 export type ChangeTarget = z.infer<typeof changeTarget>;

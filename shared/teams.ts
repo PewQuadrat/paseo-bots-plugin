@@ -1,6 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
-import type { Bot } from "./bots";
+import { botAgentConfig, type Bot } from "./bots.ts";
 
 export const TEAM = "personal-assistants.team";
 export const MIN_TEAM_MEMBERS = 2;
@@ -9,6 +9,7 @@ export const profileSchema = z.object({
   name: z.string().max(120),
   members: z.array(z.string()),
   instructions: z.string().max(16000),
+  agentConfig: botAgentConfig.nullable().optional(),
 });
 export type TeamProfile = z.infer<typeof profileSchema>;
 export type Face = Pick<Bot, "id" | "name" | "color" | "portrait">;
@@ -16,6 +17,7 @@ export type Team = TeamProfile & {
   id: string;
   version: number;
   archivedAt?: string;
+  memoryEnabled?: boolean;
   agentId?: string;
   firstTask?: string;
   workspace?: string;
@@ -65,6 +67,7 @@ export type Progress = {
   team: string;
   tasks: Task[];
   children: Record<string, string>;
+  bubbles?: { id: string; taskId: string; member: string; at: number; postId?: string; inactive: boolean }[];
   approvals: Record<string, Record<string, string>>;
   latest?: string;
   unread?: string;
@@ -89,9 +92,9 @@ export function validateTeam(profile: TeamProfile, bots: Pick<Bot, "id" | "archi
   if (members.length < MIN_TEAM_MEMBERS || new Set(members).size !== members.length) throw Error("teamMembersRequired");
   if (members.some((id) => !bots.some((b) => b.id === id && !b.archivedAt))) throw Error("teamInvalid");
   if (!instructions) throw Error("teamInstructionsRequired");
-  return { name, members, instructions };
+  return { name, members, instructions, ...(profile.agentConfig !== undefined && { agentConfig: profile.agentConfig }) };
 }
-export const teamRow = z.object({ kind: z.enum(["intro", "post", "draft", "progress"]), id: z.string() });
+export const teamRow = z.object({ kind: z.enum(["intro", "post", "draft", "member", "progress"]), id: z.string() });
 export const teamInput = z.object({
   op: z.enum([
     "list",

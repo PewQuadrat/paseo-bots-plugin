@@ -130,7 +130,8 @@ test("separate native tabs get the current Team prompt exactly once for any prov
     { ...draft, id: "second", workspace: "w2", instructions: "Blue team", version: 1 },
   ];
   await writeJson(join(root, "teams.json"), { teams, sessions, drafts: [] });
-  const api = installTeams({ handle() {} }, { root: Promise.resolve(root), list: async () => members, signal: life.signal });
+  const api = installTeams({ handle() {} }, { root: Promise.resolve(root), list: async () => members, signal: life.signal,
+    memory: async id => ({ tools: [{ name: "bot_mem_read" }], prompt: "Memory for " + id }) });
   for (const [agentId, provider] of [
     ["one", "claude"],
     ["two", "future-provider"],
@@ -139,6 +140,8 @@ test("separate native tabs get the current Team prompt exactly once for any prov
       agentId,
       provider,
       workspaceId: "w",
+      labels: {},
+      background: false,
       cwd: join(root, "bots", "teams", "first"),
       reason: "resume",
       tools: [],
@@ -148,10 +151,11 @@ test("separate native tabs get the current Team prompt exactly once for any prov
     await api.prepare(request, {}, [], { name: "bot_starters" });
     assert.equal(request.appendSystemPrompt.length, 2);
     assert.match(request.appendSystemPrompt[1], /Red team/);
+    assert.match(request.appendSystemPrompt[1], /Memory for first/);
     assert.doesNotMatch(request.appendSystemPrompt[1], /Blue team/);
     assert.deepEqual(
       request.tools.map((t) => t.name),
-      ["team_history", "team_dispatch", "bot_starters"],
+      ["team_history", "team_dispatch", "bot_starters", "bot_mem_read"],
     );
   }
 });
@@ -276,4 +280,70 @@ test("an outstanding question cannot spend the handoff budget", () => {
   send("a", "ask", { target: "b" });
   assert.throws(() => send("a", "handoff", { target: "c" }), /teamPending/);
   assert.equal(d.tasks[0].requests.length, 1);
+});
+
+test("Team profiles retain an independent model selection and support reverting to host defaults", () => {
+  for (const agentConfig of [{ provider: "other", model: "org/model" }, { profileId: "work" }, null]) {
+    assert.deepEqual(validateTeam({ ...draft, agentConfig }, members).agentConfig, agentConfig);
+  }
+});
+
+test("only the first public message replaces the matching member's pending bubble", () => {
+  const { d, send } = setup();
+  const [first, second] = d.queue;
+  first.state = second.state = "accepted";
+  const question = send("a", "ask", { target: "b" });
+  assert.equal(first.postId, question.id);
+  assert.equal(question.sent, true);
+  assert.equal(send("a", "comment", { text: "More context" }).sent, undefined);
+  assert.equal(first.postId, question.id);
+  const delivery = d.queue.at(-1);
+  delivery.state = "sending";
+  const reply = send("b", "reply", { reference: question.id });
+  assert.equal(delivery.postId, reply.id);
+  assert.equal(second.postId, undefined);
+  const done = send("b", "complete");
+  assert.equal(second.postId, done.id);
+  assert.equal(d.wakes.length, 0);
+});
+
+test("member rows stay outside a running main turn and are appended just once in dispatch order", async () => {
+  const { pendingRows } = await import("../server/team-routing.ts");
+  const { d, send } = setup();
+  d.turns.main = "dispatch";
+  assert.deepEqual(pendingRows(d), []);
+  d.queue[0].state = "accepted";
+  send("a", "comment");
+  const result = send("a", "complete");
+  delete d.turns.main;
+  assert.deepEqual(pendingRows(d).map(row => row.id), [...d.queue.map(q => q.id), result.id]);
+  d.displayed.push(...d.queue.map(q => q.id));
+  result.sent = true;
+  assert.deepEqual(pendingRows(d), []);
+});
+
+test("Team settings validate provider choices before saving and keep them out of agent proposals", async t => {
+  const { installTeams } = await import("../server/teams.ts");
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = await mkdtemp(join(tmpdir(), "team-model-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  let rpc;
+  const api = installTeams({ handle(route, handler) {
+    rpc = (input, paseo) => handler(route.input.parse(input), { paseo });
+  } }, { root: Promise.resolve(root), list: async () => members });
+  const paseo = { providers: {
+    listAvailable: async () => ({ providers: [{ provider: "future-provider", available: true }] }),
+    listModels: async () => ({ models: [{ id: "org/model" }] }),
+  } };
+  const agentConfig = { provider: "future-provider", model: "org/model" };
+  assert.equal(api.proposal.parse({ ...draft, agentConfig }).agentConfig, undefined);
+  const { team } = await rpc({ op: "save", profile: { ...draft, agentConfig } }, paseo);
+  assert.deepEqual(team.agentConfig, agentConfig);
+  const update = config => rpc({ op: "save", id: team.id, version: team.version, profile: { ...draft, agentConfig: config } }, paseo);
+  assert.equal((await update({ provider: "unavailable" })).error, "BOT_PROVIDER_UNAVAILABLE");
+  assert.equal((await update({ ...agentConfig, model: "missing" })).error, "BOT_MODEL_UNAVAILABLE");
+  assert.deepEqual((await rpc({ op: "list" }, paseo)).teams[0].agentConfig, agentConfig);
+  assert.equal((await update(null)).team.agentConfig, null);
 });

@@ -1,4 +1,4 @@
-import { TeamAvatar, TeamEditor, TeamMenu, teamTiles, useTeams } from "./teams";
+import { TeamAvatar, TeamEditor, TeamMenu, TeamStop, teamTiles, useTeams } from "./teams";
 import { TEAM, type Team } from "../shared/teams";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
 import { useAgent, useComposers, useHosts, type AgentRef, type PluginComposer, type PluginSidebarItemProps } from "@getpaseo/plugin/client";
@@ -280,9 +280,10 @@ function AcknowledgeBotResult({ botId, agentId, resultId, hostId, focused, call 
   return null;
 }
 
-export function AssistantSidebar({ theme, host, layout, openScreen, reviewScopes, shortcutsEnabled, onOpenPluginSettings }: PluginSidebarItemProps & {
+export function AssistantSidebar({ theme, composerClient, host, layout, openScreen, reviewScopes, shortcutsEnabled, onOpenPluginSettings }: PluginSidebarItemProps & {
   reviewScopes?: ReadonlyMap<string, Pick<ReviewScope, "draftIds"> & Partial<Pick<ReviewScope, "botId">>>;
   shortcutsEnabled?: boolean;
+  composerClient?: import("@getpaseo/plugin/client").PluginClientContext;
   onOpenPluginSettings?: () => void;
 }) {
   const data = useAssistantData();
@@ -444,6 +445,12 @@ export function AssistantSidebar({ theme, host, layout, openScreen, reviewScopes
   }
 
   return <>
+    {composerClient && teams.sessions?.map(session => {
+      const team = teams.teams?.find(item => item.id === session.team);
+      if (!team?.workspace || team.archivedAt || !session.tasks.some(task => !["complete", "stopped"].includes(task.state))) return null;
+      return <TeamStop key={session.main} client={composerClient} main={session.main} team={team}
+        bots={localBots} theme={theme} hostId={host.id} />;
+    })}
     {shortcutsEnabled && order.ready && layout.platform === "web" && !settings && !editor && !archiveOpen && !drag.source && bots.some((bot) => !isUnavailable(bot)) &&
       <BotShortcutHandlers canCycle={bots.some((bot) => bot !== activeBot && !isUnavailable(bot))} onSelect={selectBot} />}
     {!settings && focusedComposer && activeBot && !teamFor(activeBot) && unreadAgentId && activeBot.unread &&

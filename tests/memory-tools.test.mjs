@@ -333,3 +333,97 @@ test("memory extractor skips explicit memory and Bot creation tools and processe
   assert.equal(finalList.find((item) => item.id === items[0].id)?.l0, "并发修改后必须保留的偏好");
   assert.ok(finalList.some((item) => item.l0 === "每天早上九点查看待办"));
 });
+
+test("Team memory is shared across main tabs and isolated from members, other teams and disabled sessions", async t => {
+  const previous = process.env.PASEO_HOME;
+  const home = await realpath(await mkdtemp(join(tmpdir(), "team-memory-")));
+  process.env.PASEO_HOME = home;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.PASEO_HOME;
+    else process.env.PASEO_HOME = previous;
+    await rm(home, { recursive: true, force: true });
+  });
+  const { default: contribute } = await loadPlugin();
+  const { writeJson } = await import("../server/json-file.ts");
+  const { discussion } = await import("../server/team-routing.ts");
+  const { assistantRpc } = await import("../shared/bots.ts");
+  const { TEAM } = await import("../shared/teams.ts");
+  const root = join(home, "plugin-data", "personal-assistants");
+  const { createStore } = await import("../server/store.ts");
+  const bots = createStore(root);
+  await bots.list();
+  const member = await bots.create({ name: "Review" });
+  const teams = ["red", "blue"].map(name => ({
+    id: crypto.randomUUID(), name, members: ["primary", member.id], instructions: name, version: 1, workspace: name,
+  }));
+  const [red, blue] = teams;
+  const sessions = [discussion(red.id, "main"), discussion(red.id, "other"), discussion(blue.id, "blue")];
+  sessions[0].children.primary = "child";
+  await writeJson(join(root, "teams.json"), { teams, sessions, drafts: [] });
+  const hooks = new Map(), handlers = new Map();
+  t.after(contribute({
+    registerSettings: () => ({ read: async () => ({ status: "ready", values: { autoExtractMemories: true } }) }),
+    addHook: (name, handler) => hooks.set(name, handler),
+    handle: ({ name }, handler) => handlers.set(name, handler),
+  }));
+  const rpc = (id, change = { action: "list" }) =>
+    handlers.get("assistants")(assistantRpc.input.parse({ op: "memory", id, change }), { paseo: {} });
+  const owner = "team:" + red.id;
+  const save = { action: "save", category: "rules", l0: "Red only", l2: "Red only", pinned: true };
+  await rpc("primary", { ...save, l0: "Personal only" });
+  const saved = await rpc(owner, save);
+  assert.equal(saved.memories.length, 1);
+  assert.equal((await rpc(owner)).memoryEnabled, true);
+  assert.deepEqual((await rpc("team:" + blue.id)).memories, []);
+  assert.deepEqual((await rpc("primary")).memories.map(m => m.l0), ["Personal only"]);
+  const cwd = join(root, "bots", "teams", red.id);
+  const open = async (id, team = red) => {
+    const child = id === "child";
+    const agent = { id, workspaceId: team.workspace, metadata: { [TEAM]: team.id }, background: child,
+      cwd: child ? join(cwd, "main", "primary") : join(root, "bots", "teams", team.id) };
+    const request = { ...agent, agentId: id, labels: {}, purpose: "interactive", tools: [] };
+    const paseo = { agents: { ref: () => ({ id, refresh: async () => ({ agent }) }) } };
+    await hooks.get("agent.open.before")({ request }, { paseo });
+    return { agent, paseo, prompt: request.appendSystemPrompt.join("\n"),
+      tools: request.tools.filter(tool => tool.name.startsWith("bot_mem_")) };
+  };
+  const main = await open("main");
+  assert.match(main.prompt, /Red only/);
+  assert.doesNotMatch(main.prompt, /Personal only/);
+  assert.equal(main.tools.length, 6);
+  const child = await open("child");
+  assert.equal(child.tools.length, 0);
+  assert.doesNotMatch(child.prompt, /Red only|Personal only/);
+  const upsert = main.tools.find(tool => tool.name === "bot_mem_upsert");
+  const change = { mode: "add", category: "rules", l0: "All red tabs", l2: "Always use checklists", pinned: true };
+  assert.ok((await upsert.execute(change, child)).isError);
+  assert.equal((await upsert.execute(change, main)).structuredContent.status, "applied");
+  assert.match((await open("other")).prompt, /All red tabs/);
+  assert.doesNotMatch((await open("blue", blue)).prompt, /All red tabs|Red only/);
+  await rpc(owner, { action: "set-enabled", enabled: false });
+  const disabled = await open("other");
+  assert.equal(disabled.tools.length, 0);
+  assert.doesNotMatch(disabled.prompt, /Red only/);
+  assert.ok((await upsert.execute(change, main)).isError);
+  assert.equal((await rpc(owner)).memories.length, 2);
+  await rpc(owner, { action: "set-enabled", enabled: true });
+  assert.match((await open("other")).prompt, /Red only/);
+  const { promise, resolve } = Promise.withResolvers();
+  const turn = { agent: main.agent, turnId: "user-turn", outcome: { kind: "completed" } };
+  const context = { paseo: {
+    ...main.paseo,
+    agents: { ref: () => ({ refresh: async () => null, timeline: { refetch: async () => {
+      resolve();
+      return { entries: [] };
+    } } }) },
+    workspaces: { ref: () => ({ id: "red", refresh: async () => ({
+      background: true, workspaceDirectory: cwd, projectRootPath: join(root, "bots"),
+    }) }) },
+  } };
+  await hooks.get("agent.turn.after")(turn, context);
+  const timeout = AbortSignal.timeout(3000);
+  await Promise.race([promise, new Promise((_, reject) => timeout.addEventListener("abort", () => reject(timeout.reason)))]);
+  assert.equal((await rpc("primary")).memories.length, 1);
+  assert.ok((await rpc("team:" + crypto.randomUUID(), save)).error);
+  assert.throws(() => assistantRpc.input.parse({ op: "memory", id: "team:../primary", change: save }));
+});

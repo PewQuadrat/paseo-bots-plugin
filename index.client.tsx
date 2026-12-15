@@ -48,7 +48,7 @@ export default function contribute(client: PluginClientContext) {
     const reviewScopes = reviews.useScopes() ?? undefined;
     return <QueryClientProvider client={cache}>
       <UiMetrics compact={compact}>{compact && <CompactDelegationComposer />}<AssistantSidebar key={props.host.id} {...props}
-        reviewScopes={reviewScopes} shortcutsEnabled={Boolean(removeShortcuts)}
+        composerClient={client} reviewScopes={reviewScopes} shortcutsEnabled={Boolean(removeShortcuts)}
         onOpenPluginSettings={openPluginSettings} /></UiMetrics>
     </QueryClientProvider>;
   }
