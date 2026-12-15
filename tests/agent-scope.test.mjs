@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { ToolSchema } from "@modelcontextprotocol/sdk/types.js";
 import { mockObsidianNetwork } from "./fixtures/obsidian-mcp.mjs";
+import { mockSkillGit } from "./fixtures/skill-git.mjs";
 import { z } from "zod";
 import { createEventTasks, EVENT_RUN_KEY } from "../server/event-tasks.ts";
 import { createScheduleReportStore } from "../server/schedule-reports.ts";
@@ -834,21 +835,126 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
     assert.equal(reloads, 1);
   });
 
-  await t.test("settings return updated Skills and Bot tools respect user-owned revisions", async () => {
+  await t.test("Bot Skill deletion takes a separate confirmation for each request", async (t) => {
+    const previousApprovals = approvalValues;
+    approvalValues = { ...previousApprovals, approveTaskChanges: false, approveMcpChanges: false };
+    t.after(() => { approvalValues = previousApprovals; });
+    const settings = (change) => rpc({ op: "skills", id: "primary", change }, { paseo });
+    const agentId = "new-tab-agent";
+    const context = { agent: { id: agentId, workspaceId: "wks-1", parentAgentId: null, provider: "codex",
+      cwd, title: null, background: false, metadata }, paseo };
+    const tool = newTab.tools.find(({ name }) => name === "bot_skills");
+    const run = (change, replace) => tool.execute(tool.input.parse({ change, replace }), context);
+    const review = (op, id) => handlers.get("assistant-reviews")({ botId: "primary", agentId, op, id }, { paseo });
+    const skill = { id: "weekly", description: "Weekly report", body: "Summary" };
+    const remove = { action: "delete", id: skill.id };
+    const contents = () => settings({ action: "list" }).then(({ skills }) => skills);
+
+    assert.equal((await settings({ action: "create", ...skill })).skills[0].source, "user");
+    for (const approveSkillChanges of [false, true]) {
+      approvalValues.approveSkillChanges = approveSkillChanges;
+      const request = await run(remove);
+      assert.equal(request.structuredContent?.status, "pending_user_confirmation", request.text);
+      assert.equal((await contents())[0].body, "Summary");
+      const { draftId } = request.structuredContent;
+      assert.equal((await review("list")).drafts[0].action, "delete");
+      if (!approveSkillChanges) {
+        assert.equal((await review("discard", draftId)).error, undefined);
+        assert.equal((await review("confirm", draftId)).error, "REVIEW_NOT_FOUND");
+        assert.equal((await contents())[0].body, "Summary");
+      } else {
+        const replacement = await run(remove, draftId);
+        assert.equal(replacement.structuredContent?.status, "pending_user_confirmation", replacement.text);
+        assert.equal((await review("confirm", draftId)).error, "REVIEW_NOT_FOUND");
+        assert.equal((await contents())[0].body, "Summary");
+        assert.equal((await review("confirm", replacement.structuredContent.draftId)).error, undefined);
+        assert.deepEqual(await contents(), []);
+      }
+    }
+    approvalValues.approveSkillChanges = false;
+    await settings({ action: "create", ...skill });
+    const withdrawn = (await run(remove)).structuredContent.draftId;
+    await hooks.get("agent.archive.after")({ agent: context.agent }, { paseo });
+    assert.equal((await review("confirm", withdrawn)).error, "REVIEW_NOT_FOUND");
+    assert.equal((await contents())[0].body, "Summary");
+    assert.deepEqual((await settings(remove)).skills, []);
+  });
+
+  await t.test("confirming a Skill deletion cannot delete a recreated Skill or an unseen resource revision", async (t) => {
+    const agentId = "new-tab-agent";
+    const context = { agent: { id: agentId, workspaceId: "wks-1", parentAgentId: null, provider: "codex",
+      cwd, title: null, background: false, metadata }, paseo };
+    const tool = newTab.tools.find(({ name }) => name === "bot_skills");
+    const settings = (change) => rpc({ op: "skills", id: "primary", change }, { paseo });
+    const review = (op, id) => handlers.get("assistant-reviews")({ botId: "primary", agentId, op, id }, { paseo });
+    const source = await realpath(await mkdtemp(join(tmpdir(), "bot-delete-fixture-")));
+    t.after(() => rm(source, { recursive: true, force: true }));
+    await writeFile(join(source, "SKILL.md"), "---\nname: recreated\ndescription: Checklist\n---\n\nReview results\n");
+    await writeFile(join(source, "template.md"), "Original");
+    const install = () => settings({ action: "import", source });
+    const change = { action: "delete", id: "recreated" };
+    const request = () => tool.execute(tool.input.parse({ change }), context);
+    const resource = join(cwd, ".agents", "skills", "recreated", "template.md");
+    assert.equal((await install()).error, undefined);
+    const { structuredContent: { draftId } } = await request();
+
+    assert.deepEqual((await settings(change)).skills, []);
+    assert.equal((await install()).error, undefined);
+    const recreated = await review("confirm", draftId);
+    assert.ok(recreated.replacementId);
+    assert.equal(await readFile(resource, "utf8"), "Original");
+    assert.equal((await review("confirm", draftId)).error, "REVIEW_NOT_FOUND");
+
+    await writeFile(resource, "Updated");
+    const revised = await review("confirm", recreated.replacementId);
+    assert.ok(revised.replacementId);
+    assert.equal(await readFile(resource, "utf8"), "Updated");
+    assert.equal((await review("confirm", revised.replacementId)).error, undefined);
+    assert.deepEqual((await settings({ action: "list" })).skills, []);
+  });
+
+  await t.test("Bot Skill mutations apply directly across creation and import sources", async (t) => {
     const settings = (change) => rpc({ op: "skills", id: "primary", change }, { paseo });
     const tool = newTab.tools.find(({ name }) => name === "bot_skills");
     const context = { agent: { id: "new-tab-agent", workspaceId: "wks-1", parentAgentId: null, provider: "codex",
       cwd, title: null, background: false, metadata }, paseo };
-    const skill = { id: "weekly", description: "Weekly report", body: "Summary" };
+    const run = (change, replace) => tool.execute(tool.input.parse({ change, replace }), context);
+    const source = await realpath(await mkdtemp(join(tmpdir(), "bot-skill-source-")));
+    t.after(() => rm(source, { recursive: true, force: true }));
+    await mkdir(join(source, "local"));
+    await writeFile(join(source, "local", "SKILL.md"), "---\nname: local\ndescription: Imported workflow\n---\n\nImported instructions\n");
+
+    const skill = { id: "user-weekly", description: "Weekly report", body: "Summary" };
     const created = await settings({ action: "create", ...skill });
     assert.equal(created.skills[0].source, "user");
-    await settings({ action: "edit", ...skill, body: "Revised" });
-    const restore = { action: "restore", id: skill.id };
-    assert.equal((await tool.execute({ change: restore }, context)).text, "SKILL_USER_OWNED");
-    assert.equal((await settings(restore)).skills[0].body, "Summary");
-    assert.equal((await settings({ action: "toggle", id: skill.id, enabled: false })).skills[0].enabled, false);
-    assert.deepEqual((await settings({ action: "delete", id: skill.id })).skills, []);
-    assert.equal((await tool.execute({ change: { action: "import", source: cwd } }, context)).text, "INVALID_SKILL_SOURCE");
+    assert.equal((await settings({ action: "import", source })).error, undefined);
+    approvalValues.approveSkillChanges = true;
+    t.after(() => { approvalValues.approveSkillChanges = false; });
+    await mockSkillGit(t);
+    const imported = await run({ action: "import", source: "https://github.com/example/weekly", selected: ["weekly"], revision: "a".repeat(40) });
+    assert.equal(imported.structuredContent?.status, "applied", imported.text);
+    assert.deepEqual(imported.structuredContent.skills.find(({ id }) => id === "weekly"), {
+      id: "weekly", body: "Weekly report", description: "", enabled: true, canRestore: false,
+      source: "github", url: "https://github.com/example/weekly", revision: "a".repeat(40),
+    });
+    const createdByBot = await run({ action: "create", ...skill, id: "bot-created" });
+    assert.equal(createdByBot.structuredContent?.status, "applied", createdByBot.text);
+    for (const [id, origin, body] of [[skill.id, "user", "Summary"], ["local", "local", "Imported instructions"],
+      ["weekly", "github", "Weekly report"], ["bot-created", "bot", "Summary"]]) {
+      const edited = await run({ action: "edit", ...skill, id, body: "Revised" });
+      assert.equal(edited.structuredContent?.status, "applied", edited.text);
+      const changed = edited.structuredContent.skills.find((item) => item.id === id);
+      assert.equal(changed.body, "Revised");
+      assert.equal(changed.source, origin);
+      const restored = await run({ action: "restore", id });
+      assert.equal(restored.structuredContent.skills.find((item) => item.id === id).body, body);
+      for (const enabled of [false, true]) {
+        const toggled = await run({ action: "toggle", id, enabled });
+        assert.equal(toggled.structuredContent.skills.find((item) => item.id === id).enabled, enabled);
+      }
+    }
+    assert.equal((await run({ action: "import", source })).text, "INVALID_SKILL_SOURCE");
+    assert.equal((await settings({ action: "import", source: cwd })).error, "INVALID_SKILL_SOURCE");
   });
 
   await t.test("schedule settings and chat both require explicit models for a Bot using a host profile", async (t) => {

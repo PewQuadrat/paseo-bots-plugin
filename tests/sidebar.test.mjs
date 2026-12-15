@@ -663,8 +663,8 @@ test("General shows the host scope before approvals, keeps memory separate and c
     const markup = renderToStaticMarkup(createElement(QueryClientProvider, { client: cache },
       createElement(BotPluginSettings, { theme, layout: layouts, host: { id: "host" } })));
     assert.match(markup, /5 \/ 4000/);
-    assert.match(markup, /approvalScope.*approveSkillChanges.*approveTaskChanges.*approveMcpChanges.*aria-label="memory".*autoExtractMemories" aria-checked="false"/);
-    assert.doesNotMatch(markup, /reviewConfirmed/);
+    assert.match(markup, /approvalScope.*approveTaskChanges.*approveMcpChanges.*aria-label="memory".*autoExtractMemories" aria-checked="false"/);
+    assert.doesNotMatch(markup, /approveSkillChanges|reviewConfirmed/);
   } finally {
     delete sdk.useSettings;
   }

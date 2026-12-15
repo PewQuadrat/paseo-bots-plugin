@@ -15,7 +15,6 @@ type GeneralValues = z.output<typeof approvalSettings.schema>;
 
 const readApprovals = settingsRpc(approvalSettings.id).read;
 const approvalToggles = [
-  { key: "approveSkillChanges" },
   { key: "approveTaskChanges", hint: "approveTaskChangesHint" },
   { key: "approveMcpChanges", hint: "approveMcpChangesHint" },
 ] as const;
@@ -144,8 +143,8 @@ function GeneralSettings({ theme, layout }: PluginSurfaceProps) {
     <SettingsSection title={t("approvals")}>
       <Muted theme={theme}>{t("approvalScope")}</Muted>
       <SettingsCard>
-        {approvalToggles.map(({ key, ...option }) => <SettingsSwitch key={key} label={t(key)}
-          hint={"hint" in option ? t(option.hint) : undefined} value={values[key]}
+        {approvalToggles.map(({ key, hint }) => <SettingsSwitch key={key} label={t(key)}
+          hint={t(hint)} value={values[key]}
           onValueChange={(value) => edit({ [key]: value })} />)}
       </SettingsCard>
     </SettingsSection>

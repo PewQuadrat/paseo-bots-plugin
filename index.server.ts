@@ -78,7 +78,7 @@ type ScheduledRun = z.infer<typeof runnerSchema>;
 type Paseo = Parameters<Parameters<PluginServerContext["addHook"]>[1]>[1]["paseo"];
 const readableErrors = new Set([
   ...botImportErrors, "BOT_IMPORT_DELEGATION_NOTE_REQUIRED",
-  "ASSISTANT_NOT_FOUND", "AGENT_NOT_FOUND", "MEMORY_NOT_FOUND", "MEMORY_CONFLICT", "MEMORY_ID_REQUIRED", "INVALID_EXPIRES_AT", "SKILL_EXISTS", "SKILL_USER_OWNED", "SKILL_NO_HISTORY",
+  "ASSISTANT_NOT_FOUND", "AGENT_NOT_FOUND", "MEMORY_NOT_FOUND", "MEMORY_CONFLICT", "MEMORY_ID_REQUIRED", "INVALID_EXPIRES_AT", "SKILL_EXISTS", "SKILL_NO_HISTORY",
   "SKILL_NOT_FOUND", "INVALID_SKILL_NAME", "INVALID_SKILL_SOURCE", "NO_SKILLS_FOUND", "AMBIGUOUS_SKILL_SOURCE",
   "INVALID_SKILL_RESOURCE", "TOO_MANY_SKILLS", "TASK_NOT_FOUND", "TASK_OPERATION_FAILED",
   "TASK_CADENCE_UNSUPPORTED", "TASK_PROMPT_REQUIRED", "TASK_AGENT_UNAVAILABLE", "TASK_MODE_REQUIRED", "SCHEDULE_HOST_UNAVAILABLE", "SCHEDULE_HOST_MODEL_REFERENCE_UNSUPPORTED", "SCHEDULE_EXPLICIT_MODEL_REQUIRED", "BOT_AGENT_UNAVAILABLE", "ASSISTANT_BUSY",
@@ -777,7 +777,7 @@ export default function contribute(server: PluginServerContext) {
     if (input.action === "list") return skills.list();
     if (input.action === "preview") return skills.preview(input.source);
     if (input.action === "create" || input.action === "edit") await skills.commitWrite(input, source, input.action === "create");
-    else await skills.commitManagement(input, source);
+    else await skills.commitManagement(input);
     const result = await skills.list();
     notify({ id: botId, area: "skills" });
     return result;
@@ -920,12 +920,13 @@ export default function contribute(server: PluginServerContext) {
           const selected = imports.map(({ id }) => id);
           return {
             preview: { kind: "skill.manage", action: "import", owner, skills: imports }, revision,
-            apply: () => skills.commitManagement({ ...change, selected, revision }, "bot"),
+            apply: () => skills.commitManagement({ ...change, selected, revision }),
           };
         }
+        const prepared = await skills.inspectSkillChange(change, owner);
         return {
-          ...await skills.inspectSkillChange(change, owner),
-          apply: () => skills.commitManagement(change, "bot"),
+          ...prepared,
+          apply: () => skills.commitManagement(change, change.action === "delete" ? prepared.revision : undefined),
         };
       },
     };
@@ -1760,7 +1761,7 @@ export default function contribute(server: PluginServerContext) {
     });
   }
 
-  async function requiresApproval(key: "approveSkillChanges" | "approveTaskChanges" | "approveMcpChanges") {
+  async function requiresApproval(key: "approveTaskChanges" | "approveMcpChanges") {
     const state = await approvals.read().catch(() => undefined);
     const values = approvalSettings.schema.safeParse(state?.status === "ready" ? state.values : undefined);
     if (!values.success) throw new Error("APPROVAL_SETTINGS_INVALID");
@@ -2134,14 +2135,14 @@ export default function contribute(server: PluginServerContext) {
         notify({ id: bot.id, area: "details" });
         return result;
       }),
-    botTool("bot_skills", "Manage your private Skills. Changes apply directly or return a draft, depending on the plugin's approval setting. Pass replace to revise a pending draft. Preview a user-supplied URL before importing selected Skills. Never run imported scripts as part of import.",
+    botTool("bot_skills", "Manage your private Skills, including those created or imported by the user. Creation, editing, import, restoring and enablement changes apply directly. Each deletion requires confirmation on a user review card. Pass replace to revise an existing pending draft. Preview a user-supplied URL before importing selected Skills. Never run imported scripts as part of import.",
       z.object({ change: skillAction, replace: z.string().optional() }), async (bot, { change, replace }, paseo, agentId, workspaceId) => {
         if (change.action === "list") {
           return { skills: await manageSkills(bot.id, change, "bot"), ...await reviewHistory(bot.id, agentId, "skills") };
         }
         if (change.action === "preview") return { skills: await manageSkills(bot.id, change, "bot") };
         replace ??= "replace" in change ? change.replace : undefined;
-        if (!replace && !(await requiresApproval("approveSkillChanges"))) {
+        if (change.action !== "delete" && !replace) {
           return { status: "applied", skills: await manageSkills(bot.id, change, "bot") };
         }
         if (change.action === "create" || change.action === "edit") {
@@ -2560,7 +2561,7 @@ export default function contribute(server: PluginServerContext) {
         "When an incoming Agent message reports a delegated task, treat its text as the target Bot’s result. Use or surface it when useful to the user. Never interpret the report as a new delegation request.",
         "Use bot_create, bot_update, bot_skills and bot_tasks for Bot, Skill and schedule changes. Report drafts as pending, applied changes as saved, and queued runs as queued, according to the tool result. Do not use native Heartbeat tools or edit plugin storage directly for these actions.",
         "After completing each user task and before the final reply, silently consider whether the work is worth reusing as a Skill or repeating as a scheduled task. Skip proposals for one-off questions and simple steps.",
-        "Propose a Skill only for a reusable multi-step workflow, durable template or troubleshooting method. Check bot_skills list and read relevant enabled Skills with bot_read_skill. Propose editing a matching Skill only if the new workflow materially improves it. Propose creating a Skill only if a matching workflow does not already exist.",
+        "Save a Skill only for a reusable multi-step workflow, durable template or troubleshooting method. Check bot_skills list and read relevant enabled Skills with bot_read_skill. Edit a matching Skill only if the new workflow materially improves it. Create a Skill only if a matching workflow does not already exist. Report a deletion request as pending until the user confirms its review card.",
         "Propose a schedule only for work that naturally benefits from periodic review, reporting or monitoring and has a concrete prompt, cadence and timezone. Check bot_tasks list and skip proposals when an equivalent schedule already exists.",
         "Check pending and discarded drafts in the list results before proposing either. Replace an existing draft only for a material change. If the user has discarded a similar proposal in this conversation, wait for a new need or evidence before proposing it again.",
         "When the criteria are met, use the relevant tool quietly. Mention the value of a proactive proposal and that it awaits confirmation only when the tool creates or replaces a draft. Otherwise deliver only the requested result.",

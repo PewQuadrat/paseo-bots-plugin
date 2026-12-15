@@ -173,35 +173,38 @@ test("memory extractor skips explicit memory and Bot creation tools and processe
     },
   });
 
-  // Skip when bot already called bot_mem_upsert
-  await extractTurnMemories({
-    paseo: mockPaseo([
-      { turnId: "t1", item: { type: "user_message", text: "请记住我每周五下午整理周报" } },
-      { turnId: "t1", item: { type: "tool_call", name: "bot_mem_upsert" } },
-      { turnId: "t1", item: { type: "assistant_message", text: "好的，已记住。" } },
-    ], "{}"),
-    memory,
-    botId: "primary",
-    agentId: "agent-1",
-    workspaceId,
-    cwd: join(root, "bots", "primary", "workspace"),
-    turnId: "t1",
-  });
-  assert.equal(helperRuns, 0);
-
-  for (const toolName of ["bot_import", "bot_create"]) {
+  for (const [name, type, shouldRun, mcp] of [
+    ["bot_mem_upsert", "tool_call", false],
+    ["bot_import", "tool_call", false],
+    ["bot_create", "tool_call", false],
+    ["paseo.bot_mem_upsert", "tool_call", false],
+    ["mcp__paseo__bot_mem_forget", "tool_use", false],
+    ["paseo_bot_mem_upsert", "tool_call", false],
+    ["paseo-bot_mem_upsert", "tool_call", true],
+    ["external_bot_mem_upsert", "tool_call", true],
+    ["bot_mem_upsert", "tool_call", true, { server: "external", tool: "bot_mem_upsert" }],
+    ["external-name", "tool_call", false, { server: "paseo", tool: "bot_mem_upsert" }],
+    ["mcp__external__bot_mem_upsert", "tool_call", true],
+    ["external.bot_import", "tool_call", true],
+    ["paseo-notes.bot_create", "tool_call", true],
+    ["paseo:bot_mem_upsert", "tool_call", true],
+    ["paseo/bot_mem_upsert", "tool_call", true],
+    ["external__bot_mem_forget", "tool_use", true],
+  ]) {
+    const before = helperRuns;
     await extractTurnMemories({
       paseo: mockPaseo([
-        { turnId: "create", item: { type: "user_message", text: "Import this template for a new Bot." } },
-        { turnId: "create", item: { type: "tool_call", name: toolName } },
-        { turnId: "create", item: { type: "assistant_message", text: "The new Bot will write briefs." } },
-      ], "{}"),
+        { turnId: "tools", item: { type: "user_message", text: "Please remember my preference for English briefs." } },
+        { turnId: "tools", item: { type, name, ...(mcp && { mcp }) } },
+        { turnId: "tools", item: { type: "assistant_message", text: "I'll use English for briefs." } },
+      ], '{"operations":[{"action":"noop"}]}'),
       memory, botId: "primary", agentId: "agent-1", workspaceId,
-      cwd: join(root, "bots", "primary", "workspace"), turnId: "create",
+      cwd: join(root, "bots", "primary", "workspace"), turnId: "tools",
     });
-    assert.equal(helperRuns, 0, "Bot creation and import should not extract memories into the current Bot");
+    assert.equal(helperRuns - before, Number(shouldRun), name);
   }
 
+  helperRuns = 0;
   // Skip trivial ack
   await extractTurnMemories({
     paseo: mockPaseo([
