@@ -111,6 +111,50 @@ test("saved Bot config validates explicit settings and schedule defaults exclude
   await assert.rejects(resolveBotConfig(providers, "/workspace", { ...saved, model: "removed" }), /BOT_MODEL_UNAVAILABLE/);
   await assert.rejects(resolveBotConfig(providers, "/workspace", { ...saved, provider: "removed" }), /BOT_PROVIDER_UNAVAILABLE/);
   await assert.rejects(resolveBotConfig(providers, "/workspace", { ...saved, thinkingOptionId: "removed" }), /BOT_THINKING_UNAVAILABLE/);
+  await assert.rejects(resolveBotConfig(providers, "/workspace", { ...saved, modeId: "removed" }), /BOT_MODE_UNAVAILABLE/);
+  await assert.rejects(
+    resolveBotConfig({ ...providers, listModes: async () => ({ modes: [] }) }, "/workspace", saved),
+    /BOT_MODE_UNAVAILABLE/,
+  );
+});
+
+test("saved modes distinguish an unavailable catalog from a confirmed missing mode", async () => {
+  const { resolveAgentSelection, resolveBotConfig } = await import("../server/agent-config.ts");
+  const saved = { provider: "custom", model: "chosen", modeId: "limited" };
+  let catalog = async () => ({ modes: [{ id: "limited" }] });
+  const providers = {
+    listAvailable: async () => ({ providers: [{ provider: "custom", available: true }] }),
+    listModels: async () => ({ models: [{ id: "chosen" }] }),
+    listModes: (provider, options) => {
+      assert.equal(provider, "custom");
+      assert.equal(options.cwd, "/workspace");
+      return catalog();
+    },
+  };
+  const paseo = { providers, config: { get: async () => ({ config: { agentProfiles: [{ id: "work", ...saved }] } }) } };
+  const profile = { profileId: "work" };
+  assert.deepEqual(await resolveAgentSelection(paseo, "/workspace", profile, true, true), {
+    provider: "custom/chosen", modeId: "limited",
+  });
+  for (const unavailable of [
+    async () => ({ error: "catalog down" }),
+    async () => ({}),
+    async () => { throw new Error("transport down"); },
+    () => { throw new Error("adapter unavailable"); },
+  ]) {
+    catalog = unavailable;
+    await assert.rejects(resolveBotConfig(providers, "/workspace", saved), { message: "BOT_AGENT_UNAVAILABLE" });
+    await assert.rejects(resolveAgentSelection(paseo, "/workspace", profile, true, true), { message: "BOT_AGENT_UNAVAILABLE" });
+  }
+  catalog = async () => ({ modes: [] });
+  await assert.rejects(resolveAgentSelection(paseo, "/workspace", profile, true, true), { message: "BOT_MODE_UNAVAILABLE" });
+  await assert.rejects(resolveBotConfig(providers, "/workspace", saved), { message: "BOT_MODE_UNAVAILABLE" });
+  assert.deepEqual(await resolveBotConfig({ ...providers, listModes: undefined }, "/workspace", saved), {
+    provider: "custom/chosen", modeId: "limited",
+  });
+  assert.deepEqual(await resolveBotConfig({
+    ...providers, listModes: () => assert.fail("no saved mode to validate"),
+  }, "/workspace", { provider: "custom", model: "chosen" }), { provider: "custom/chosen" });
 });
 
 test("provider-only drafts query provider controls with the host's default model", async () => {
