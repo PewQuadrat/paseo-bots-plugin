@@ -1,0 +1,1228 @@
+import { AssistantSettings } from "./settings";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { View, Pressable, Platform, type PressableStateCallbackType, type TextInput } from "react-native";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useRpc, useTranslation, useComposers, useHosts, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
+import { Icon, Modal, Markdown, ScrollView } from "@getpaseo/plugin/client/ui";
+import type { z } from "zod";
+import {
+  teamRpc,
+  teamRow,
+  validateTeam,
+  MIN_TEAM_MEMBERS,
+  type Team,
+  type TeamProfile,
+  type Face,
+  type Draft,
+  type Progress,
+  type Post,
+  type teamInput,
+} from "../shared/teams";
+import { defaultBotColor, type Bot } from "../shared/bots";
+import { messages } from "./strings";
+import { luminance, readableMuted } from "./colors";
+import { useAssistantData, useAssistantList } from "./data";
+import {
+  ActionBar,
+  Button,
+  Field,
+  FormCard,
+  ModalText,
+  Portrait,
+  TextAction,
+  Tooltip,
+  row,
+  wrapRow,
+  useUiMetrics,
+  type Theme,
+} from "./ui";
+import { SelectPopup } from "./select-popup";
+import { Text } from "./rnr/text";
+
+type Input = z.infer<typeof teamInput>;
+type Props = { theme: Theme; bots: Bot[]; hostId: string };
+const roster = (ids: string[], bots: Bot[]) => ids.flatMap((id) => bots.filter((b) => b.id === id));
+export function useTeams(hostId: string) {
+  const invoke = useRpc(teamRpc);
+  const cache = useQueryClient();
+  const host = useHosts().find((x) => x.serverId === hostId);
+  const query = useQuery({ queryKey: ["teams", hostId], queryFn: () => invoke({ op: "list" }), refetchInterval: 2500 });
+  const { t } = useTranslation(messages);
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState(false);
+  const locked = useRef(false);
+  async function run(input: Input) {
+    if (locked.current && input.op !== "open") return;
+    locked.current = true;
+    setPending(true);
+    setError("");
+    try {
+      const r = await invoke(input);
+      if (r.error) throw Error(r.error);
+      await cache.invalidateQueries({ queryKey: ["teams", hostId] });
+      return r;
+    } catch (e) {
+      setError(label(e));
+    } finally {
+      setPending(false);
+      locked.current = false;
+    }
+  }
+  function label(e: unknown) {
+    const code = e instanceof Error ? e.message : "";
+    return t((/^team[A-Z]/.test(code) ? code : "teamUnavailable") as "teamUnavailable");
+  }
+  return {
+    teams: query.data?.teams,
+    sessions: query.data?.sessions,
+    offline: query.isError || !!(host && host.status !== "online"),
+    run,
+    error,
+    pending,
+    setError,
+    label,
+  };
+}
+export function teamTiles(teams: Team[], sessions: Progress[], hostId: string, offline: boolean): Bot[] {
+  return teams.map((team) => {
+    const ds = sessions.filter((d) => d.team === team.id);
+    const tasks = ds.flatMap((d) => d.tasks);
+    const failed = ds.some((d) => d.uncertain) || tasks.some((x) => ["failed", "uncertain"].includes(x.state));
+    const unread = ds.find((d) => d.unread);
+    return {
+      id: team.id,
+      name: team.name,
+      hostId,
+      archivedAt: team.archivedAt,
+      agentId: team.agentId ?? null,
+      primary: false,
+      memoryEnabled: false,
+      portrait: "square",
+      color: defaultBotColor,
+      role: "",
+      offline,
+      waiting:
+        ds.some((d) => Object.keys(d.approvals).length > 0) ||
+        tasks.some((x) => ["lost", "decision", "limit"].includes(x.state)),
+      running: ds.some((d) => d.running) || tasks.some((x) => x.state === "working"),
+      unread: unread || failed ? { failed, id: unread?.unread ?? team.id, agentId: unread?.main } : undefined,
+    };
+  });
+}
+export function TeamAvatar({ faces, size = 30 }: { faces: Face[]; size?: number }) {
+  const half = size / 2;
+  return (
+    <View style={{ width: size, height: size }}>
+      {faces.slice(0, 4).map((bot, i) => (
+        <View
+          key={bot.id}
+          style={{
+            position: "absolute",
+            left: faces.length === 3 && i === 2 ? half / 2 : (i % 2) * half,
+            top: faces.length === 2 ? half / 2 : Math.floor(i / 2) * half,
+          }}
+        >
+          <Portrait bot={bot} size={faces.length === 1 ? size : half} />
+        </View>
+      ))}
+    </View>
+  );
+}
+export function TeamMenu({
+  theme,
+  more = false,
+  items,
+}: {
+  theme: Theme;
+  more?: boolean;
+  items: [string, string, () => void][];
+}) {
+  const { t } = useTranslation(messages),
+    anchor = useRef<View>(null),
+    id = useId();
+  const [show, setShow] = useState(false);
+  const label = t(more ? "teamMore" : "teamAdd");
+  return (
+    <View ref={anchor} collapsable={false}>
+      <Button
+        theme={theme}
+        compact={!more}
+        iconOnly
+        icon={more ? "Ellipsis" : "Plus"}
+        label={label}
+        onPress={() => setShow(!show)}
+      />
+      {show && (
+        <SelectPopup
+          anchor={anchor}
+          id={id}
+          menu
+          label={label}
+          theme={theme}
+          desiredHeight={items.length * 48 + 16}
+          minWidth={more ? 180 : 220}
+          onClose={() => setShow(false)}
+        >
+          {items.map(([label, icon, action]) => (
+            <Pressable
+              key={label}
+              accessibilityRole="menuitem"
+              onPress={() => {
+                setShow(false);
+                action();
+              }}
+              style={{ ...row, minHeight: 44, paddingHorizontal: 12, gap: 8 }}
+            >
+              <Icon name={icon} size={16} color={theme.colors.foregroundMuted} />
+              <ModalText theme={theme} color={icon === "Trash2" ? theme.colors.statusDanger : undefined}>
+                {label}
+              </ModalText>
+            </Pressable>
+          ))}
+        </SelectPopup>
+      )}
+    </View>
+  );
+}
+function Grid({
+  theme,
+  bots,
+  ids,
+  selected,
+  toggle,
+  removing,
+  status,
+}: {
+  theme: Theme;
+  bots: Bot[];
+  ids: string[];
+  selected?: string[];
+  toggle?: (id: string) => void;
+  removing?: string[];
+  status?: (id: string) => string;
+}) {
+  const { t } = useTranslation(messages),
+    { inset } = useUiMetrics();
+  const [width, setWidth] = useState(0);
+  const gap = 4;
+  const columns = Math.max(1, Math.floor((width + gap) / (68 + gap)));
+  return (
+    <ScrollView style={{ flexGrow: 0, maxHeight: inset === 16 ? 232 : 300 }} nestedScrollEnabled>
+      <View onLayout={(e) => setWidth(e.nativeEvent.layout.width)} style={{ ...wrapRow, gap, paddingVertical: 2 }}>
+        {ids.map((id) => {
+          const b = bots.find((b) => b.id === id),
+            checked = selected?.includes(id),
+            bad = !b || !!b.archivedAt;
+          const detail = bad ? t("teamArchived") : removing?.includes(id) ? t("teamRemoving") : status?.(id);
+          return (
+            <Pressable
+              key={id}
+              accessibilityRole={selected ? "checkbox" : "button"}
+              aria-checked={checked}
+              disabled={!toggle || (!!selected && bad)}
+              onPress={() => toggle?.(id)}
+              style={{
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 2,
+                minHeight: 64,
+                width: Math.max(1, (width - gap * (columns - 1)) / columns),
+                borderRadius: 10,
+                borderWidth: bad ? 1 : 0,
+                borderStyle: "dashed",
+                borderColor: theme.colors.statusWarning,
+              }}
+            >
+              <View
+                style={{
+                  padding: 3,
+                  borderRadius: 22,
+                  borderWidth: 2,
+                  borderColor: checked ? theme.colors.accent : "transparent",
+                }}
+              >
+                {b ? <Portrait bot={b} size={32} /> : <Icon name="Bot" size={32} color={theme.colors.foregroundMuted} />}
+                {checked && (
+                  <View
+                    style={{
+                      position: "absolute",
+                      right: -3,
+                      bottom: -2,
+                      borderRadius: 10,
+                      padding: 2,
+                      backgroundColor: theme.colors.accent,
+                    }}
+                  >
+                    <Icon name="Check" size={12} color="#fff" />
+                  </View>
+                )}
+              </View>
+              <ModalText theme={theme} numberOfLines={1} strong={checked} size="caption">
+                {b?.name ?? id.slice(0, 6)}
+              </ModalText>
+              {detail && (
+                <ModalText
+                  theme={theme}
+                  size="caption"
+                  muted
+                  color={bad || removing?.includes(id) ? theme.colors.statusDanger : undefined}
+                >
+                  {detail}
+                </ModalText>
+              )}
+            </Pressable>
+          );
+        })}
+      </View>
+    </ScrollView>
+  );
+}
+export function TeamEditor({
+  theme,
+  bots,
+  hostId,
+  team,
+  draft,
+  close,
+  open,
+  addBot,
+}: { team?: Team; draft?: Draft; close: () => void; open: (id: string) => void; addBot: () => void } & Props) {
+  const { t } = useTranslation(messages),
+    { inset } = useUiMetrics();
+  const { sessions, run, error, setError, label, pending, teams } = useTeams(hostId);
+  const [editingVersion] = useState((draft ?? team)?.version);
+  const [profile, set] = useState<TeamProfile>(() => ({
+    name: (draft ?? team)?.name ?? "",
+    instructions: (draft ?? team)?.instructions ?? "",
+    members: (draft ?? team)?.members ?? [],
+  }));
+  const { members, name, instructions } = profile;
+  const [selection, pick] = useState<string[]>();
+  const [query, search] = useState("");
+  const [confirm, ask] = useState<"archive" | "remove" | "restore" | undefined>(team?.archivedAt ? "restore" : undefined);
+  const nameRef = useRef<TextInput>(null),
+    rulesRef = useRef<TextInput>(null);
+  const available = bots.filter((b) => !b.archivedAt);
+  const filtered = available.filter((b) => b.name.toLowerCase().includes(query.trim().toLowerCase()));
+  const removed = team?.members.filter((id) => !members.includes(id)) ?? [];
+  const duplicate = teams?.find((x) => x.name === name.trim() && x.id !== team?.id);
+  const start = () => {
+    search("");
+    pick(members.filter((id) => available.some((b) => b.id === id)));
+    setError("");
+  };
+  const back = () => {
+    if (selection) pick(undefined);
+    else if (confirm && confirm !== "restore") ask(undefined);
+    else close();
+    setError("");
+  };
+  const title = selection
+    ? t("teamPick")
+    : confirm === "remove"
+      ? t("teamRemove", {
+          names: roster(removed, bots)
+            .map((b) => b.name)
+            .join("、"),
+        })
+      : confirm === "archive"
+        ? t("teamArchive")
+        : confirm === "restore"
+          ? t("teamRestore")
+          : (team?.name ?? t(draft ? "teamEdit" : "teamNew"));
+  const faces = roster(members, bots);
+  async function save() {
+    if (confirm !== "archive" && confirm !== "restore") {
+      try {
+        validateTeam(profile, bots);
+      } catch (e) {
+        if (!name.trim()) nameRef.current?.focus();
+        else if (members.length < MIN_TEAM_MEMBERS || members.some((id) => !available.some((b) => b.id === id))) start();
+        else rulesRef.current?.focus();
+        setError(label(e));
+        return;
+      }
+      if (removed.length && !confirm) {
+        ask("remove");
+        return;
+      }
+    }
+    const r = await run({
+      op: confirm === "archive" || confirm === "restore" ? confirm : draft ? "update" : "save",
+      main: draft?.agentId,
+      id: (draft ?? team)?.id,
+      version: editingVersion,
+      profile,
+      confirmed: confirm === "remove",
+    });
+    if (!r) return;
+    close();
+    if (!team && r.team) open(r.team.id);
+  }
+  const tasks =
+    sessions?.filter((s) => s.team === team?.id).flatMap((d) => d.tasks.filter((t) => t.state === "working")) ?? [];
+  return (
+    <Modal
+      open
+      title={title}
+      icon={!selection && faces.length ? <TeamAvatar faces={faces} size={team ? 24 : 30} /> : undefined}
+      onOpenChange={(v) => {
+        if (!v) back();
+      }}
+    >
+      <Modal.Content contentContainerStyle={{ paddingHorizontal: inset, paddingVertical: 20, gap: 12 }}>
+        {selection ? (
+          <>
+            {available.length > 0 && (
+              <Field
+                theme={theme}
+                hideLabel
+                label={t("teamSearch")}
+                placeholder={t("teamSearch")}
+                value={query}
+                onChangeText={(text) => {
+                  setError("");
+                  search(text);
+                }}
+              />
+            )}
+            {filtered.length ? (
+              <Grid
+                theme={theme}
+                bots={bots}
+                ids={filtered.map((b) => b.id)}
+                selected={selection}
+                toggle={(id) => {
+                  setError("");
+                  pick(selection.includes(id) ? selection.filter((x) => x !== id) : [...selection, id]);
+                }}
+              />
+            ) : (
+              <View style={{ alignItems: "center", gap: 8, paddingVertical: 36 }}>
+                <Icon name={available.length ? "Search" : "Bot"} size={30} color={theme.colors.foregroundMuted} />
+                <ModalText theme={theme} strong>
+                  {t(available.length ? "teamNoMatch" : "teamEmpty")}
+                </ModalText>
+                <ModalText theme={theme} muted>
+                  {available.length ? query : t("teamEmptyHint")}
+                </ModalText>
+                <Button
+                  theme={theme}
+                  primary={!available.length}
+                  label={t(available.length ? "teamClear" : "teamNewBot")}
+                  onPress={available.length ? () => search("") : addBot}
+                />
+              </View>
+            )}
+            {available.length > 0 && available.length < MIN_TEAM_MEMBERS && (
+              <View style={{ ...wrapRow, justifyContent: "space-between" }}>
+                <ModalText theme={theme} muted>{t("teamMembersRequired")}</ModalText>
+                <TextAction theme={theme} label={t("teamNewBot")} onPress={addBot} />
+              </View>
+            )}
+            {available.length > 0 && (
+              <ActionBar>
+                <Button theme={theme} label={t("cancel")} onPress={back} />
+                <Button
+                  theme={theme}
+                  primary
+                  disabled={available.length < MIN_TEAM_MEMBERS}
+                  label={t("teamDone")}
+                  onPress={() => {
+                    if (selection.length < MIN_TEAM_MEMBERS) return setError(t("teamMembersRequired"));
+                    set({ ...profile, members: selection });
+                    back();
+                  }}
+                />
+              </ActionBar>
+            )}
+          </>
+        ) : confirm ? (
+          <>
+            {confirm === "remove" ? (
+              <Grid theme={theme} bots={bots} ids={team!.members} removing={removed} />
+            ) : (
+              <ModalText theme={theme} strong>
+                {team?.name}
+              </ModalText>
+            )}
+            {confirm === "archive" &&
+              tasks.map((x) => (
+                <ModalText key={x.id} theme={theme}>
+                  {bots.find((b) => b.id === x.owner)?.name} · {x.task}
+                </ModalText>
+              ))}
+            <ModalText theme={theme}>
+              {t(confirm === "archive" ? "teamArchiveHint" : confirm === "restore" ? "teamRestoreHint" : "teamRemoveHint")}
+            </ModalText>
+            <ActionBar>
+              <Button theme={theme} label={t("cancel")} onPress={back} />
+              <Button
+                theme={theme}
+                danger={confirm !== "restore"}
+                busy={pending}
+                label={t(
+                  confirm === "archive" ? "teamArchiveConfirm" : confirm === "restore" ? "teamRestore" : "teamRemoveConfirm",
+                )}
+                onPress={save}
+              />
+            </ActionBar>
+          </>
+        ) : (
+          <>
+            <Field
+              theme={theme}
+              inputRef={nameRef}
+              label={t("teamName")}
+              value={name}
+              maxLength={120}
+              placeholder={t("teamExample")}
+              onChangeText={(name) => {
+                setError("");
+                set({ ...profile, name });
+              }}
+            />
+            <View style={{ ...row, justifyContent: "space-between" }}>
+              <ModalText theme={theme} strong>
+                {t("teamMembers")}
+              </ModalText>
+              <TextAction theme={theme} label={t("teamPick")} onPress={start} />
+            </View>
+            {members.length ? (
+              <Grid theme={theme} bots={bots} ids={members} toggle={start} />
+            ) : (
+              <View style={{ alignSelf: "flex-start" }}>
+                <Button theme={theme} outline icon="Plus" label={t("teamAdd")} onPress={start} />
+              </View>
+            )}
+            <Field
+              theme={theme}
+              inputRef={rulesRef}
+              label={t("teamInstructions")}
+              multiline
+              maxLength={16000}
+              value={instructions}
+              placeholder={t("teamHint")}
+              onChangeText={(instructions) => {
+                setError("");
+                set({ ...profile, instructions });
+              }}
+            />
+            <ActionBar
+              leading={team && <Button theme={theme} danger quiet label={t("teamArchive")} onPress={() => ask("archive")} />}
+            >
+              <Button theme={theme} label={t("cancel")} onPress={back} />
+              <Button
+                theme={theme}
+                primary
+                busy={pending}
+                label={t(team ? "teamSave" : draft ? "teamUpdate" : "teamCreate")}
+                onPress={save}
+              />
+            </ActionBar>
+          </>
+        )}
+        {error && !(selection && available.length < MIN_TEAM_MEMBERS) && (
+          <ModalText theme={theme} color={theme.colors.statusDanger}>
+            {error}
+          </ModalText>
+        )}
+        {error && duplicate && !duplicate.archivedAt && (
+          <Button
+            theme={theme}
+            label={t("teamOpen")}
+            onPress={() => {
+              close();
+              open(duplicate.id);
+            }}
+          />
+        )}
+      </Modal.Content>
+    </Modal>
+  );
+}
+
+type RowProps = PluginTimelineItemProps<z.infer<typeof teamRow>> & { navigate: (id: string) => void };
+function Review({
+  theme,
+  title,
+  status,
+  children,
+  actions,
+}: {
+  theme: Theme;
+  title: string;
+  status: string;
+  children: ReactNode;
+  actions?: ReactNode;
+}) {
+  return (
+    <FormCard
+      theme={theme}
+      title={title}
+      icon="Users"
+      headingAction={
+        <View style={{ marginLeft: "auto" }}>
+          <ModalText theme={theme} muted size="caption">
+            {status}
+          </ModalText>
+        </View>
+      }
+    >
+      {children}
+      {actions && <ActionBar>{actions}</ActionBar>}
+    </FormCard>
+  );
+}
+function Profile({ theme, profile, bots }: { theme: Theme; profile: TeamProfile; bots: Bot[] }) {
+  const { t } = useTranslation(messages);
+  return (
+    <View style={row}>
+      <TeamAvatar size={47} faces={roster(profile.members, bots)} />
+      <View style={{ flex: 1 }}>
+        <ModalText theme={theme} strong>
+          {profile.name}
+        </ModalText>
+        <ModalText theme={theme} muted size="caption">
+          {t("teamLocal", { count: profile.members.length })}
+        </ModalText>
+      </View>
+    </View>
+  );
+}
+function DraftCard({ theme, host, agentId, item, navigate, bots }: RowProps & { bots: Bot[] }) {
+  const { t } = useTranslation(messages),
+    invoke = useRpc(teamRpc),
+    hosts = useHosts();
+  const { run, error, pending, teams } = useTeams(host.id);
+  const [candidate, choose] = useState<string>();
+  const [editing, edit] = useState(false),
+    [adding, add] = useState(false),
+    [discard, ask] = useState(false);
+  const id = item.data.id;
+  const query = useQuery({
+    queryKey: ["teams", host.id, "draft", agentId, id],
+    queryFn: () => invoke({ op: "draft", id, main: agentId }),
+    refetchInterval: (q) => (["pending", "later"].includes(q.state.data?.draft?.status ?? "") ? 3000 : false),
+  });
+  const draft = query.data?.draft;
+  if (!draft) return query.isLoading ? null : <ModalText theme={theme}>{t("teamUnavailable")}</ModalText>;
+  const { name, members, instructions, status, version, missing } = draft;
+  const tooFew = members.length < MIN_TEAM_MEMBERS;
+  const invalid = members.some((id) => !bots.find((b) => b.id === id && !b.archivedAt));
+  const duplicate = teams?.find((x) => x.name === name.trim());
+  async function act(op: Input["op"]) {
+    const r = await run({ op, main: agentId, id, version });
+    if (r) ask(false);
+  }
+  async function open(id: string) {
+    const r = await run({ op: "open", id });
+    if (r?.main) navigate(r.main);
+  }
+  const more = (
+    <TeamMenu
+      theme={theme}
+      more
+      items={[
+        [t("teamEdit"), "Pencil", () => edit(true)],
+        [t("teamLater"), "Clock", () => act("later")],
+        [t("teamDiscard"), "Trash2", () => ask(true)],
+      ]}
+    />
+  );
+  const created = status === "created";
+  const label = created
+    ? "teamCreated"
+    : status === "later"
+      ? "teamDeferred"
+      : status === "discarded"
+        ? "teamDiscarded"
+        : invalid || tooFew || missing.length
+          ? "teamMatch"
+          : version > 1
+            ? "teamRevised"
+            : "teamReview";
+  return (
+    <>
+      <Review
+        theme={theme}
+        title={created ? name : t("teamCreate")}
+        status={t(label)}
+        actions={
+          created ? (
+            <Button theme={theme} primary label={t("teamOpen")} onPress={() => open(draft.teamId!)} />
+          ) : status === "discarded" ? (
+            <Button theme={theme} label={t("teamRestart")} onPress={() => edit(true)} />
+          ) : status === "later" ? (
+            <Button theme={theme} primary label={t("teamContinue")} onPress={() => edit(true)} />
+          ) : missing.length ? (
+            <>
+              {more}
+              <Button theme={theme} label={t("teamPick")} onPress={() => edit(true)} />
+              <Button theme={theme} primary label={t("teamNewBot")} onPress={() => add(true)} />
+            </>
+          ) : (
+            <>
+              {more}
+              <Button
+                theme={theme}
+                primary
+                busy={pending}
+                label={t(invalid ? "teamReplace" : tooFew ? "teamPick" : "teamConfirm")}
+                onPress={() => (invalid || tooFew ? edit(true) : act("confirm"))}
+              />
+            </>
+          )
+        }
+      >
+        {status === "pending" && version > 1 && draft.changes.length > 0 && (
+          <ModalText theme={theme} muted size="caption">
+            {t("teamChanged")} ·{" "}
+            {draft.changes
+              .map((key) =>
+                key === "name"
+                  ? t("teamName")
+                  : key === "instructions"
+                    ? t("teamInstructions")
+                    : key === "members"
+                      ? t("teamMembers")
+                      : null,
+              )
+              .filter(Boolean)
+              .join(" / ")}
+          </ModalText>
+        )}
+        {status === "pending" && (invalid || tooFew) && (
+          <ModalText theme={theme} color={theme.colors.statusWarning}>
+            {t(invalid ? "teamInvalid" : "teamMembersRequired")}
+          </ModalText>
+        )}
+        {status === "pending" || created ? (
+          <>
+            <Profile theme={theme} profile={draft} bots={bots} />
+            <Grid theme={theme} bots={bots} ids={members} toggle={invalid ? () => edit(true) : undefined} />
+            {missing.length > 0 && (
+              <>
+                <ModalText theme={theme} color={theme.colors.statusWarning}>
+                  {missing.join("、")} · {t("teamMissing")}
+                </ModalText>
+                <Grid
+                  theme={theme}
+                  bots={bots}
+                  ids={bots.filter((b) => !b.archivedAt && missing.includes(b.name)).map((b) => b.id)}
+                  status={(id) => [bots.find((b) => b.id === id)?.delegationNote, host.label].filter(Boolean).join(" · ")}
+                  toggle={(id) => {
+                    edit(true);
+                    choose(id);
+                  }}
+                />
+              </>
+            )}
+            {!created && (
+              <>
+                <ModalText theme={theme} muted size="caption">
+                  {t("teamInstructions")}
+                </ModalText>
+                <ModalText theme={theme}>{instructions}</ModalText>
+              </>
+            )}
+          </>
+        ) : (
+          <ModalText theme={theme}>{name}</ModalText>
+        )}
+        {error && (
+          <ModalText theme={theme} color={theme.colors.statusDanger}>
+            {error}
+          </ModalText>
+        )}
+        {error && duplicate && <TextAction theme={theme} label={t("teamOpen")} onPress={() => open(duplicate.id)} />}
+      </Review>
+      {editing && (
+        <TeamEditor
+          theme={theme}
+          bots={bots}
+          draft={
+            status === "discarded"
+              ? undefined
+              : candidate
+                ? { ...draft, members: [...new Set([...members, candidate])] }
+                : draft
+          }
+          hostId={host.id}
+          addBot={() => add(true)}
+          close={() => {
+            edit(false);
+            choose(undefined);
+          }}
+          open={open}
+        />
+      )}
+      {adding && (
+        <Modal open title={t("teamNewBot")} onOpenChange={add}>
+          <Modal.Content contentContainerStyle={{ padding: 20 }}>
+            <AssistantSettings
+              theme={theme}
+              hosts={hosts}
+              currentHostId={host.id}
+              currentHostLabel={host.label}
+              hostId={host.id}
+              live={false}
+              onClose={() => add(false)}
+            />
+          </Modal.Content>
+        </Modal>
+      )}
+      {discard && (
+        <Modal open title={t("teamDiscard")} onOpenChange={ask}>
+          <Modal.Content contentContainerStyle={{ padding: 20, gap: 12 }}>
+            <Profile theme={theme} profile={draft} bots={bots} />
+            <ModalText theme={theme}>{t("teamDiscardHint")}</ModalText>
+            <ActionBar>
+              <Button theme={theme} label={t("cancel")} onPress={() => ask(false)} />
+              <Button theme={theme} danger label={t("teamDiscard")} onPress={() => act("discard")} />
+            </ActionBar>
+          </Modal.Content>
+        </Modal>
+      )}
+    </>
+  );
+}
+function TeamMessage({
+  post,
+  quote,
+  theme,
+  bots,
+  open,
+}: {
+  post: Post;
+  quote?: Post;
+  theme: Theme;
+  bots: Bot[];
+  open: () => void;
+}) {
+  const { t, locale } = useTranslation(messages);
+  const { target, inset, fontFamily, fontSize } = useUiMetrics();
+  const narrow = inset === 16;
+  const [expanded, expand] = useState(false);
+  const [hovered, hover] = useState(false);
+  const [focused, focus] = useState(false);
+  const [tipReady, setTipReady] = useState(false);
+  const anchor = useRef<View>(null);
+  const tipId = useId();
+  useEffect(() => {
+    if (!hovered || narrow) return;
+    const timer = setTimeout(() => setTipReady(true), 320);
+    return () => clearTimeout(timer);
+  }, [hovered, narrow]);
+  const showTip = !narrow && (focused || (hovered && tipReady));
+  const name = (f: Face) => f.name + (bots.filter((b) => b.name === f.name).length > 1 ? " · " + f.id.slice(0, 5) : "");
+  const author = name(post.author);
+  const { surface0, foreground, accent } = theme.colors;
+  const dark = luminance(surface0) < 0.18;
+  const quoteSize = Math.max(10, fontSize - (narrow ? 1 : 2));
+  let body = post.text;
+  if (post.target && !quote && !body.startsWith("@" + post.target.name)) {
+    const mention = name(post.target).replace(/([\\`*_\[\]<>~|])/g, "\\$1");
+    body = "**@" + mention + "**" + (body.includes("\n") ? "\n\n" : "　") + body;
+  }
+  return (
+    <View style={{ marginBottom: narrow ? 8 : 14 }}>
+      <View style={{ ...row, gap: 9 }}>
+        <Pressable
+          ref={anchor}
+          accessibilityRole="button"
+          accessibilityLabel={author + " · " + t("teamDetails")}
+          onPress={open}
+          onHoverIn={() => hover(true)}
+          onHoverOut={() => {
+            hover(false);
+            setTipReady(false);
+          }}
+          onFocus={() => focus(true)}
+          onBlur={() => focus(false)}
+          style={{ ...row, gap: narrow ? 6 : 9, flexShrink: 1, minHeight: target }}
+        >
+          <Portrait bot={post.author} size={30} />
+          <View style={{ flexShrink: 1 }}>
+            <ModalText
+              theme={theme}
+              compact={!narrow}
+              strong
+              numberOfLines={1}
+              color={hovered || focused ? readableMuted(accent, foreground, surface0) : foreground}
+            >
+              {author}
+            </ModalText>
+          </View>
+        </Pressable>
+        {showTip && (
+          <Tooltip anchor={anchor} id={tipId} theme={theme} compact>
+            <ModalText theme={theme} size="caption">{t("teamDetails")}</ModalText>
+          </Tooltip>
+        )}
+        <ModalText theme={theme} muted size="caption">
+          {new Date(post.at).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })}
+        </ModalText>
+      </View>
+      <View style={{ width: narrow ? "100%" : quote ? "88%" : "82%", paddingLeft: narrow ? 36 : 39, paddingRight: narrow ? 6 : 0 }}>
+        <View
+          nativeID={"team-" + post.id}
+          style={{
+            alignSelf: "flex-start",
+            maxWidth: "100%",
+            minWidth: 0,
+            marginTop: narrow ? 0 : 2,
+            paddingHorizontal: narrow ? 13 : 16,
+            paddingVertical: narrow ? 10 : 12,
+            borderRadius: 16,
+            borderTopLeftRadius: 2,
+            backgroundColor: dark ? "rgba(255,255,255,0.185)" : "rgba(0,0,0,0.065)",
+          }}
+        >
+          {quote && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={name(quote.author) + " · " + t("teamQuote") + " · " + quote.text}
+              style={{
+                ...row,
+                gap: 5,
+                maxWidth: "100%",
+                minHeight: target,
+                marginTop: expanded ? 0 : narrow ? -10 : -6,
+                marginBottom: expanded ? 7 : narrow ? -2 : 1,
+                borderRadius: 4,
+              }}
+              onPress={() => {
+                const node = Platform.OS === "web" ? globalThis.document?.getElementById("team-" + quote.id) : null;
+                if (!node) return expand(!expanded);
+                const reduced = node.ownerDocument.defaultView?.matchMedia("(prefers-reduced-motion: reduce)").matches;
+                node.scrollIntoView({ block: "center", behavior: reduced ? "instant" : "smooth" });
+                const ring = `0 0 0 2px ${accent}`;
+                node.animate?.({ boxShadow: [ring, ring] }, 1300);
+              }}
+            >
+              {({ hovered, focused, pressed }: PressableStateCallbackType & { hovered?: boolean; focused?: boolean }) => {
+                const color = hovered || focused || pressed ? accent : dark ? "#c6cbc9" : "#585c62";
+                const caption = { color, fontFamily, fontSize: quoteSize, lineHeight: Math.ceil(quoteSize * 1.5) };
+                return (
+                  <>
+                    <Icon name="Reply" size={14} color={color} />
+                    <Text numberOfLines={1} style={{
+                      ...caption, maxWidth: "40%", fontWeight: "500",
+                      textDecorationLine: hovered || focused ? "underline" : "none",
+                    }}>
+                      {name(quote.author)}
+                    </Text>
+                    <Text numberOfLines={expanded ? undefined : 1} style={{ ...caption, minWidth: 0, flexShrink: 1, marginLeft: 3 }}>
+                      {expanded ? quote.text : quote.text.replace(/\s+/g, " ").trim()}
+                    </Text>
+                  </>
+                );
+              }}
+            </Pressable>
+          )}
+          <Markdown>{body}</Markdown>
+        </View>
+      </View>
+    </View>
+  );
+}
+function ProgressPanel({
+  theme,
+  session,
+  team,
+  bots,
+  open,
+  hostId,
+}: { session: Progress; team: Team; open: (id: string) => void } & Props) {
+  const { t } = useTranslation(messages),
+    { run, error, pending, offline } = useTeams(hostId);
+  const [panel, show] = useState(false),
+    [stopping, stop] = useState(false);
+  const { tasks, main, children, approvals } = session;
+  const work = tasks;
+  const done = work.filter((x) => x.state === "complete").length;
+  const working = work.filter((x) => x.state === "working");
+  const issues = work.filter((x) => !["working", "complete", "stopped"].includes(x.state));
+  const stopButton = (
+    <Button theme={theme} disabled={offline} danger quiet label={t("teamStop")} onPress={() => stop(true)} />
+  );
+  return (
+    <View style={{ gap: 10 }}>
+      <View style={{ ...wrapRow, justifyContent: "flex-end" }}>
+        {working.length > 0 && !issues.length && stopButton}
+        {work.some((x) => x.state === "stopped") && (
+          <ModalText theme={theme} muted>
+            {t("teamStopped")}
+          </ModalText>
+        )}
+        <TextAction theme={theme} label={t("teamProgress") + " · " + done + "/" + work.length} onPress={() => show(true)} />
+      </View>
+      {Object.entries(approvals)
+        .filter(([id]) => id !== main)
+        .flatMap(([id, requests]) =>
+          Object.entries(requests).map(([requestId, title]) => (
+            <Review
+              key={requestId}
+              theme={theme}
+              title={t("teamNeeds")}
+              status={bots.find((b) => children[b.id] === id)?.name ?? ""}
+              actions={<Button theme={theme} primary label={t("teamApproval")} onPress={() => open(id)} />}
+            >
+              <ModalText theme={theme}>{title}</ModalText>
+            </Review>
+          )),
+        )}
+      {offline && (
+        <Review
+          theme={theme}
+          title={t("offline")}
+          status=""
+          actions={<Button theme={theme} label={t("retry")} onPress={() => run({ op: "list" })} />}
+        >
+          <ModalText theme={theme}>{t("teamOffline")}</ModalText>
+        </Review>
+      )}
+      {session.uncertain && (
+        <Review
+          theme={theme}
+          title={t("teamReview")}
+          status=""
+          actions={<Button theme={theme} label={t("teamRecheck")} onPress={() => run({ op: "recheck", main })} />}
+        >
+          <ModalText theme={theme}>{t("teamSend")}</ModalText>
+        </Review>
+      )}
+      {issues.map((task) => {
+        const lost = task.state === "lost";
+        const alternatives = team.members.filter(
+          (id) => id !== task.owner && bots.some((b) => b.id === id && !b.archivedAt),
+        );
+        const retry = (target?: string) =>
+          run({ op: lost ? "rebuild" : "retry", id: task.id, main, target, version: task.revision });
+        const canRetry = team.members.includes(task.owner) && bots.some((b) => b.id === task.owner && !b.archivedAt);
+        const transferLabel = (id: string) => t("teamTransfer", { name: bots.find((b) => b.id === id)!.name });
+        const transfer = !canRetry && task.state !== "uncertain" ? alternatives[0] : undefined;
+        const options = task.state === "uncertain" ? [] : alternatives.filter((id) => id !== transfer);
+        return (
+          <Review
+            key={task.id}
+            theme={theme}
+            title={t(
+              lost
+                ? "teamLost"
+                : task.state === "decision"
+                  ? "teamDecision"
+                  : task.state === "limit"
+                    ? "teamLimit"
+                    : task.state === "uncertain"
+                      ? "teamUnknown"
+                      : "teamFailed",
+            )}
+            status={t("teamReview")}
+            actions={
+              <>
+                {options.length && !offline ? (
+                  <TeamMenu
+                    theme={theme}
+                    more
+                    items={[
+                      ...options.map((id): [string, string, () => void] => [
+                        transferLabel(id),
+                        "ArrowRight",
+                        () => retry(id),
+                      ]),
+                      [t("teamStop"), "Square", () => stop(true)],
+                    ]}
+                  />
+                ) : (
+                  stopButton
+                )}
+                <Button
+                  theme={theme}
+                  busy={pending}
+                  disabled={offline}
+                  label={
+                    transfer
+                      ? transferLabel(transfer)
+                      : t(task.state === "uncertain" ? "teamRecheck" : lost ? "teamRebuild" : "retry")
+                  }
+                  primary
+                  onPress={() => (task.state === "uncertain" ? run({ op: "recheck", main }) : retry(transfer))}
+                />
+              </>
+            }
+          >
+            <ModalText theme={theme}>
+              {bots.find((b) => b.id === task.owner)?.name} · {task.task}
+            </ModalText>
+            <ModalText theme={theme} muted>
+              {lost
+                ? t("teamRebuildHint")
+                : task.reason === "teamUnfinished"
+                  ? t("teamUnfinished")
+                  : task.reason === "teamInvalid"
+                    ? t("teamInvalid")
+                    : task.reason}
+            </ModalText>
+          </Review>
+        );
+      })}
+      {panel && (
+        <Modal open title={t("teamPanel")} onOpenChange={show}>
+          <Modal.Content contentContainerStyle={{ padding: 20, gap: 12 }}>
+            <Profile theme={theme} profile={team} bots={bots} />
+            <ModalText theme={theme}>
+              {t("teamComplete")} {done} / {work.length}
+            </ModalText>
+            <Grid
+              theme={theme}
+              bots={bots}
+              ids={team.members}
+              toggle={(id) => {
+                if (children[id]) {
+                  show(false);
+                  open(children[id]);
+                }
+              }}
+              status={(id) => {
+                const task = work.find((x) => x.owner === id);
+                return t(
+                  !task
+                    ? "teamIdle"
+                    : task.state === "complete"
+                      ? "teamComplete"
+                      : task.state === "working"
+                        ? "teamWorking"
+                        : task.state === "stopped"
+                          ? "teamStopped"
+                          : "teamReview",
+                );
+              }}
+            />
+            {work.map((task) => (
+              <View key={task.id} style={{ gap: 4 }}>
+                <ModalText theme={theme}>
+                  {bots.find((b) => b.id === task.owner)?.name} · {task.task}
+                </ModalText>
+                {task.state === "stopped" && !team.archivedAt && (
+                  <ActionBar>
+                    <Button
+                      theme={theme}
+                      label={t("teamResume")}
+                      onPress={async () => {
+                        if (await run({ op: "retry", id: task.id, main, version: task.revision })) show(false);
+                      }}
+                    />
+                  </ActionBar>
+                )}
+              </View>
+            ))}
+          </Modal.Content>
+        </Modal>
+      )}
+      {stopping && (
+        <Modal open title={t("teamStop")} onOpenChange={stop}>
+          <Modal.Content contentContainerStyle={{ padding: 20, gap: 12 }}>
+            <Profile theme={theme} profile={team} bots={bots} />
+            <ModalText theme={theme}>{t("teamStopHint")}</ModalText>
+            <ActionBar>
+              <Button theme={theme} label={t("cancel")} onPress={() => stop(false)} />
+              <Button
+                theme={theme}
+                danger
+                busy={pending}
+                label={t("teamStop")}
+                onPress={async () => {
+                  if (await run({ op: "stop", main })) stop(false);
+                }}
+              />
+            </ActionBar>
+          </Modal.Content>
+        </Modal>
+      )}
+      {error && (
+        <ModalText theme={theme} color={theme.colors.statusDanger}>
+          {error}
+        </ModalText>
+      )}
+    </View>
+  );
+}
+export function TeamRow(props: RowProps) {
+  const {
+    agentId: main,
+    theme,
+    host,
+    item: { data },
+    navigate,
+  } = props;
+  const invoke = useRpc(teamRpc),
+    { t } = useTranslation(messages);
+  const assistant = useAssistantData(),
+    hosts = useHosts();
+  const list = useAssistantList(assistant, host.id, hosts);
+  const bots = (list.data?.bots ?? []).filter((b) => (b.hostId ?? host.id) === host.id);
+  const { sessions, teams, run, error } = useTeams(host.id);
+  const d = sessions?.find((s) => s.main === main),
+    team = teams?.find((t) => t.id === d?.team);
+  const { kind, id } = data;
+  const [composer] = useComposers({ agentId: main }),
+    [focused] = useComposers({ focused: true });
+  const result = useQuery({
+    queryKey: ["team-row", host.id, main, id],
+    enabled: kind === "post",
+    queryFn: () => invoke({ op: "row", main, id }),
+    staleTime: Infinity,
+  });
+  const post = result.data?.post;
+  useEffect(() => {
+    if (kind === "intro" && composer && team?.firstTask && team.agentId === main) {
+      if (!composer.prompt.trim()) composer.setPrompt(team.firstTask);
+      void invoke({ op: "prefill", main, id: team.id });
+    }
+  }, [kind, composer, team?.firstTask, main]);
+  useEffect(() => {
+    if (composer && composer === focused && post && post.id === d?.unread) void invoke({ op: "read", main, id: post.id });
+  }, [composer, focused, post, d?.unread, main]);
+  async function open(target: string) {
+    const r = await run({ op: "child", main, id, target });
+    if (r?.main) navigate(r.main);
+  }
+  if (kind === "draft") return <DraftCard {...props} bots={bots} />;
+  if (kind === "post") {
+    if (!post) return result.isLoading ? null : <ModalText theme={theme}>{t("teamUnavailable")}</ModalText>;
+    return (
+      <>
+        <TeamMessage {...{ theme, post, bots }} quote={result.data?.quote} open={() => open(post.agentId)} />
+        {error && (
+          <ModalText theme={theme} color={theme.colors.statusDanger}>
+            {error}
+          </ModalText>
+        )}
+      </>
+    );
+  }
+  if (!team || !d) return null;
+  if (kind === "intro")
+    return (
+      <View style={{ padding: 16, borderWidth: 1, borderColor: theme.colors.border, borderRadius: 12, gap: 12 }}>
+        <Profile theme={theme} profile={team} bots={bots} />
+        <ModalText theme={theme}>{team.instructions}</ModalText>
+        <Grid theme={theme} bots={bots} ids={team.members} />
+      </View>
+    );
+  const batch = d.tasks.find((t) => t.id === id)?.batch;
+  if (!batch) return null;
+  const selected = {
+    ...d,
+    tasks: d.tasks.filter((t) => t.batch === batch),
+    ...(d.tasks.at(-1)?.id === id ? {} : { approvals: {}, uncertain: false }),
+  };
+  return (
+    <>
+      <ProgressPanel {...{ theme, team, bots, open }} hostId={host.id} session={selected} />
+      {error && <ModalText theme={theme}>{error}</ModalText>}
+    </>
+  );
+}

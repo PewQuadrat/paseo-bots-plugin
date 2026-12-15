@@ -1,3 +1,5 @@
+import { TeamAvatar, TeamEditor, TeamMenu, teamTiles, useTeams } from "./teams";
+import { TEAM, type Team } from "../shared/teams";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
 import { useAgent, useComposers, useHosts, type AgentRef, type PluginComposer, type PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { Icon, Modal, ScrollView } from "@getpaseo/plugin/client/ui";
@@ -11,7 +13,7 @@ import { AssistantSettings } from "./settings";
 import { ArchivedBots, ArchivedBotsButton } from "./archived-bots";
 import { useBotGridDrag } from "./bot-grid-drag";
 import { BotShortcutHandlers, readFocusedAgentKey, subscribeToAgentFocus, type ShortcutTarget } from "./bot-shortcuts";
-import { Button, ModalDismiss, Muted, Portrait, Status, row, useUiMetrics, type Theme } from "./ui";
+import { Button, ModalDismiss, ModalText, Muted, Portrait, Status, row, useUiMetrics, type Theme } from "./ui";
 
 const BOT_COLUMN_GAP = 6;
 const BOT_DRAG_HOLD_MS = 250;
@@ -131,8 +133,8 @@ function usePortraitProgress(enabled: boolean, duration: number, loop: boolean) 
   return progress;
 }
 
-function BotPortrait({ bot, hostId, theme, t, backdrop, pendingReview, hovered, reduceMotion }: {
-  bot: Bot; hostId: string; theme: Theme; t: AssistantData["t"]; backdrop: string; pendingReview: boolean;
+function BotPortrait({ faces, bot, hostId, theme, t, backdrop, pendingReview, hovered, reduceMotion }: {
+  faces?: Bot[]; bot: Bot; hostId: string; theme: Theme; t: AssistantData["t"]; backdrop: string; pendingReview: boolean;
   hovered: boolean; reduceMotion: boolean;
 }) {
   const agentId = bot.agentId ?? "";
@@ -153,7 +155,7 @@ function BotPortrait({ bot, hostId, theme, t, backdrop, pendingReview, hovered, 
   const reading = usePortraitProgress(!reduceMotion && badge === "running", 3600, true);
   const greeting = usePortraitProgress(!reduceMotion && hovered, 400, false);
   return <View>
-    <Portrait bot={bot} size={30} reading={reading} greeting={greeting} />
+    {faces ? <TeamAvatar faces={faces} /> : <Portrait bot={bot} size={30} reading={reading} greeting={greeting} />}
     {badge && <View testID={"paseo-bot-status-" + badge} accessible
       accessibilityLabel={t(labels[badge])}
       accessibilityRole={badge === "running" ? "progressbar" : undefined}
@@ -290,7 +292,7 @@ export function AssistantSidebar({ theme, host, layout, openScreen, reviewScopes
   const { fontFamily, fontSize, target, inset } = useUiMetrics();
   const [focusedComposer] = useComposers({ focused: true });
   const focusedAgentKey = useSyncExternalStore(subscribeToAgentFocus, readFocusedAgentKey, () => undefined);
-  const activeBotId = focusedComposer?.agent.metadata[BOT_METADATA_KEY] ?? focusedComposer?.agent.metadata[DELEGATION_BOT_KEY];
+  const activeBotId = focusedComposer?.agent.metadata[TEAM] ?? focusedComposer?.agent.metadata[BOT_METADATA_KEY] ?? focusedComposer?.agent.metadata[DELEGATION_BOT_KEY];
   const activeHostId = focusedComposer?.agent.metadata[BOT_HOST_METADATA_KEY] ?? host.id;
   const latestOpen = useRef(0);
   const childDismiss = useRef<(() => void) | null>(null);
@@ -320,7 +322,20 @@ export function AssistantSidebar({ theme, host, layout, openScreen, reviewScopes
     void refetch();
   }, [hostStatuses, refetch]);
   const order = useSidebarOrder();
-  const listedBots = botList.data?.bots;
+  const teams = useTeams(host.id);
+  const [editor, editTeam] = useState<Team | "new">();
+  const addBot = () => setSettings({ title: t("add") });
+  const teamFor = (bot: Bot) => teams.teams?.find(x => x.id === bot.id && bot.hostId === host.id);
+  const localBots = (botList.data?.bots ?? []).filter(bot => (bot.hostId ?? host.id) === host.id);
+  const listedBots = useMemo(() => botList.data?.bots && [...botList.data.bots,
+    ...teamTiles(teams.teams ?? [], teams.sessions ?? [], host.id, teams.offline)],
+    [botList.data?.bots, teams.teams, teams.sessions, teams.offline, host.id]);
+  function openTeam(id: string) {
+    const request = ++latestOpen.current;
+    void teams.run({ op: "open", id }).then(result => {
+      if (result?.main && request === latestOpen.current) openScreen({ screenId: "open-chat", params: { agentId: result.main, serverId: host.id } });
+    });
+  }
   const sortedBots = useMemo(() => listedBots && sortSidebarBots(listedBots, host.id, order.keys),
     [listedBots, host.id, order.keys]);
   const orderedBots = useMemo(() => sortedBots?.filter(({ archivedAt }) => !archivedAt), [sortedBots]);
@@ -371,6 +386,7 @@ export function AssistantSidebar({ theme, host, layout, openScreen, reviewScopes
   }
 
   function openBot(bot: Bot) {
+    if (teamFor(bot)) return openTeam(bot.id);
     const request = ++latestOpen.current;
     data.setError("");
     void data.call({ op: "open", id: bot.id, hostId: bot.hostId }).then(({ agent }) => {
@@ -428,18 +444,17 @@ export function AssistantSidebar({ theme, host, layout, openScreen, reviewScopes
   }
 
   return <>
-    {shortcutsEnabled && order.ready && layout.platform === "web" && !settings && !archiveOpen && !drag.source && bots.some((bot) => !isUnavailable(bot)) &&
+    {shortcutsEnabled && order.ready && layout.platform === "web" && !settings && !editor && !archiveOpen && !drag.source && bots.some((bot) => !isUnavailable(bot)) &&
       <BotShortcutHandlers canCycle={bots.some((bot) => bot !== activeBot && !isUnavailable(bot))} onSelect={selectBot} />}
-    {!settings && focusedComposer && activeBot && unreadAgentId && activeBot.unread &&
+    {!settings && focusedComposer && activeBot && !teamFor(activeBot) && unreadAgentId && activeBot.unread &&
       <AcknowledgeBotResult botId={activeBot.id} agentId={unreadAgentId} resultId={activeBot.unread.id}
         hostId={activeBot.hostId} focused={focusedComposer} call={data.call} />}
     <View style={{ marginTop: 8, paddingTop: 4, paddingBottom: 8, borderTopWidth: 1, borderTopColor: theme.colors.border }}>
       <View style={{ ...row, justifyContent: "space-between", marginHorizontal: sidebarMargin,
         minHeight: Math.max(36, target), paddingLeft: 8, marginBottom: 4 }}>
-        <Text style={{ flex: 1, color: theme.colors.foregroundMuted, fontFamily, fontSize: Math.round(fontSize * 12 / 14), fontWeight: "400" }}>{t("assistants")}</Text>
+        <Text style={{ flex: 1, color: theme.colors.foregroundMuted, fontFamily, fontSize: Math.round(fontSize * 12 / 14), fontWeight: "400" }}>{t(teams.teams?.length ? "teamSection" : "assistants")}</Text>
         {archivedBots.length > 0 && <ArchivedBotsButton {...{ theme, t }} bots={archivedBots} onPress={() => setArchiveOpen(true)} />}
-        <Button theme={theme} compact iconOnly label={t("add")} icon="Plus"
-          onPress={() => setSettings({ title: t("add") })} />
+        <TeamMenu theme={theme} items={[[t("teamNewBot"), "Bot", addBot], [t("teamNew"), "Users", () => editTeam("new")]]} />
         {onOpenPluginSettings && <Button theme={theme} compact iconOnly label={t("openPluginSettings")} icon="Settings2"
           onPress={onOpenPluginSettings} />}
       </View>
@@ -457,6 +472,7 @@ export function AssistantSidebar({ theme, host, layout, openScreen, reviewScopes
         {tiles.map((tile, index) => {
           const width = gridWidth ? tileWidth + (index % columns < extraPixels ? 1 : 0) : "100%";
           const { bot } = tile;
+          const team = teamFor(bot);
           const unavailable = isUnavailable(bot);
           const shift = drag.shifts.get(tile.key);
           return <AnimatedBotTile key={tile.key} {...{ tile, reduceMotion }} width={width}
@@ -465,14 +481,14 @@ export function AssistantSidebar({ theme, host, layout, openScreen, reviewScopes
             tileRef={(view) => { if (view) drag.tiles.set(tile.key, view); else drag.tiles.delete(tile.key); }}
             onExited={removeTile}>
           <NavigationTile {...{ theme, reduceMotion }} label={bot.name} leaving={tile.leaving} unavailable={unavailable}
-            accessibilityLabel={unavailable ? bot.name + " · " + t("offline") : undefined}
-            icon={(backdrop, hovered) => <BotPortrait {...{ bot, theme, t, backdrop, hovered }} hostId={bot.hostId ?? host.id}
+            accessibilityLabel={unavailable ? bot.name + " · " + t("offline") : team ? t("teamLabel", { name: bot.name, count: team.members.length }) : undefined}
+            icon={(backdrop, hovered) => <BotPortrait faces={team?.members.flatMap(id => localBots.filter(b => b.id === id))} {...{ bot, theme, t, backdrop, hovered }} hostId={bot.hostId ?? host.id}
               reduceMotion={reduceMotion || unavailable || tile.leaving}
               pendingReview={(bot.hostId ?? host.id) === host.id && pendingReviewBots.has(bot.id)} />}
             active={bot === activeBot}
             onPress={() => openBot(bot)}
             settingsLabel={bot.name + " · " + t("settings")}
-            onSettings={() => setSettings({ id: bot.id, hostId: bot.hostId, title: t("settings") })}
+            onSettings={() => team ? editTeam(team) : setSettings({ id: bot.id, hostId: bot.hostId, title: t("settings") })}
             touchLayout={touchLayout}
             dragging={drag.source === tile.key}
             onLongPress={tiles.some(({ key }) => canDrop(tile.key, key))
@@ -482,10 +498,18 @@ export function AssistantSidebar({ theme, host, layout, openScreen, reviewScopes
         })}
       </View>
     </View>
+    {teams.error && <ModalText theme={theme} color={theme.colors.statusDanger}>{teams.error}</ModalText>}
+    {editor && <TeamEditor theme={theme} bots={localBots} hostId={host.id} team={editor === "new" ? undefined : editor}
+      addBot={addBot} open={openTeam} close={() => editTeam(undefined)} />}
     {archiveOpen && <Modal open title={t("archivedBots")} icon={<Icon name="Archive" size={20} color={theme.colors.foregroundMuted} />}
       onOpenChange={(open) => { if (!open) setArchiveOpen(false); }}>
       <Modal.Content contentContainerStyle={{ paddingHorizontal: inset, paddingVertical: 12 }}>
-        <ArchivedBots {...{ theme, isUnavailable }} bots={archivedBots} hostId={host.id} onClose={() => setArchiveOpen(false)}
+        {archivedBots.filter(teamFor).map(bot => <Pressable key={bot.id} style={{ ...row, padding: 12 }}
+          onPress={() => { setArchiveOpen(false); editTeam(teamFor(bot)); }}>
+          <TeamAvatar faces={teamFor(bot)!.members.flatMap(id => localBots.filter(b => b.id === id))} />
+          <ModalText theme={theme}>{bot.name} · {t("teamRestore")}</ModalText>
+        </Pressable>)}
+        <ArchivedBots {...{ theme, isUnavailable }} bots={archivedBots.filter(bot => !teamFor(bot))} hostId={host.id} onClose={() => setArchiveOpen(false)}
           onSettings={(bot) => {
             setArchiveOpen(false);
             setSettings({ id: bot.id, hostId: bot.hostId, title: t("settings") });

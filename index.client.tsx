@@ -1,3 +1,5 @@
+import { TeamRow } from "./client/teams";
+import { TEAM_ROW, teamRow } from "./shared/teams";
 import { ObsidianReview } from "./client/obsidian-review";
 import { obsidianReviewCard, obsidianReviewKind } from "./shared/obsidian";
 import { ConnectCard } from "./client/connect";
@@ -78,6 +80,12 @@ export default function contribute(client: PluginClientContext) {
     id: "approvals", title: messages.message("pluginSettings"), icon: "ClipboardCheck", Component: Settings,
   });
   const removeNavigation = client.addScreen({ id: "open-chat", title: messages.message("assistants"), Component: OpenChat });
+  const removeTeamRow = client.addTimelineRenderer({
+    kind: TEAM_ROW, version: 1, schema: teamRow,
+    Component: props => <QueryClientProvider client={cache}><UiMetrics compact={props.layout.compact || props.layout.platform !== "web"}>
+      <TeamRow {...props} navigate={agentId => client.openScreen({ screenId: "open-chat", params: { agentId, serverId: props.host.id } })} />
+    </UiMetrics></QueryClientProvider>,
+  });
   const removeResult = client.addTimelineRenderer({
     kind: SCHEDULE_RESULT_KIND, version: 1, schema: scheduledResult,
     Component: (props) => <QueryClientProvider client={cache}><ScheduledResult {...props} openScreen={client.openScreen} /></QueryClientProvider>,
@@ -114,5 +122,5 @@ export default function contribute(client: PluginClientContext) {
   const removeMcpTimeline = client.addTimelineTransformer?.(privateMcpTimeline);
   const removeMcpAuth = client.addTimelineRenderer({ kind: privateMcpAuthKind, version: 1, schema: privateMcpAuth,
     Component: (props) => <QueryClientProvider client={cache}><PrivateMcpAuthNotice {...props} /></QueryClientProvider> });
-  return () => { disposed = true; removeSettingsNavigation?.(); removeShortcuts?.(); removeMcpTimeline?.(); removeMcpAuth(); removeMailTimeline?.(); removeDelegationTimeline?.(); removeDelegationStarted(); removeDelegation?.(); removeDelegationSource?.(); reviews.dispose(); removeReview(); removeObsidianReview(); removeConnect(); removeMail(); removeSidebar(); removeSettings(); removeNavigation(); removeResult(); disconnect(); };
+  return () => { disposed = true; removeTeamRow(); removeSettingsNavigation?.(); removeShortcuts?.(); removeMcpTimeline?.(); removeMcpAuth(); removeMailTimeline?.(); removeDelegationTimeline?.(); removeDelegationStarted(); removeDelegation?.(); removeDelegationSource?.(); reviews.dispose(); removeReview(); removeObsidianReview(); removeConnect(); removeMail(); removeSidebar(); removeSettings(); removeNavigation(); removeResult(); disconnect(); };
 }
