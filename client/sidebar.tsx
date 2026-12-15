@@ -452,7 +452,7 @@ export function AssistantSidebar({ theme, host, layout, openScreen, reviewScopes
     <View style={{ marginTop: 8, paddingTop: 4, paddingBottom: 8, borderTopWidth: 1, borderTopColor: theme.colors.border }}>
       <View style={{ ...row, justifyContent: "space-between", marginHorizontal: sidebarMargin,
         minHeight: Math.max(36, target), paddingLeft: 8, marginBottom: 4 }}>
-        <Text style={{ flex: 1, color: theme.colors.foregroundMuted, fontFamily, fontSize: Math.round(fontSize * 12 / 14), fontWeight: "400" }}>{t(teams.teams?.length ? "teamSection" : "assistants")}</Text>
+        <Text style={{ flex: 1, color: theme.colors.foregroundMuted, fontFamily, fontSize: Math.round(fontSize * 12 / 14), fontWeight: "400" }}>{t("assistants")}</Text>
         {archivedBots.length > 0 && <ArchivedBotsButton {...{ theme, t }} bots={archivedBots} onPress={() => setArchiveOpen(true)} />}
         <TeamMenu theme={theme} items={[[t("teamNewBot"), "Bot", addBot], [t("teamNew"), "Users", () => editTeam("new")]]} />
         {onOpenPluginSettings && <Button theme={theme} compact iconOnly label={t("openPluginSettings")} icon="Settings2"

@@ -19,7 +19,7 @@ export function StarterFields({ theme, item, change, cancel, done, remove, error
 }) {
   const { t } = useTranslation(messages);
 
-  return <View style={{ gap: 10, padding: 10, borderRadius: 8, borderWidth: 1, borderColor: theme.colors.accent, backgroundColor: theme.colors.surface0 }}>
+  return <View style={{ gap: 10, padding: 10, borderRadius: 8, borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface0 }}>
     {asking && remove ? <>
       <ModalText theme={theme} strong>{t("starterRemoveAsk")}</ModalText>
       <StarterValue {...{ theme, item }} />

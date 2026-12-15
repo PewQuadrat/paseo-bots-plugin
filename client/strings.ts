@@ -51,7 +51,6 @@ const translations = {
   teamMissing: ["No exact match. Select an existing Bot or create one.", "일치하는 봇이 없습니다.", "没有完全匹配的成员。选择现有 Bot 或另建后继续。"],
   teamResume: ["Resume", "재개", "继续任务"],
   teamSend: ["Delivery needs review. Check the latest messages before continuing.", "전송 기록을 확인하세요.", "汇总请求投递待核对，请查看最新消息后再继续。"],
-  teamSection: ["Bots and teams", "Bots and teams", "Bots 与团队"],
   teamNew: ["New Team", "New Team", "新建 Team"],
   teamNewBot: ["New Bot", "New Bot", "新建 Bot"],
   teamAdd: ["New", "New", "新建"],

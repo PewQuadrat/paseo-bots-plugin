@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
-import { Pressable, View, type PressableStateCallbackType } from "react-native";
+import { Platform, Pressable, View, useWindowDimensions, type PressableStateCallbackType } from "react-native";
 import { useQuery } from "@tanstack/react-query";
 import { useAgent, useRpc, useTranslation } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
@@ -13,6 +13,7 @@ export function StarterOpening({ theme, agentId, hostId, owner, name, avatar, op
 }) {
   const { t } = useTranslation(messages);
   const { target, fontSize, monoFontFamily } = useUiMetrics();
+  const { height } = useWindowDimensions();
   const invoke = useRpc(starterRpc);
   const [hover, setHover] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -49,7 +50,10 @@ export function StarterOpening({ theme, agentId, hostId, owner, name, avatar, op
     } finally { lock.current = false; setBusy(false); }
   }
   const colors = theme.colors;
-  return <View testID="bot-starter" style={{ alignSelf: "center", alignItems: "center", width: "100%", maxWidth: 384, paddingVertical: target === 44 ? 32 : 56 }}>
+  // Paseo anchors short native timelines to the bottom of the chat.
+  const minHeight = Platform.OS === "web" ? undefined : Math.round(height * 0.54);
+  return <View testID="bot-starter" style={{ alignSelf: "center", alignItems: "center", width: "100%", maxWidth: 384,
+    minHeight, paddingVertical: target === 44 ? 32 : 56 }}>
     {items.length ? <Pressable accessibilityRole="button" accessibilityLabel={t("starterEdit")} onPress={edit}
       onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)} onFocus={() => setHover(true)} onBlur={() => setHover(false)}>
       {avatar}

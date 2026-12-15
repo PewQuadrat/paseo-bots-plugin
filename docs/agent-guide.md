@@ -46,6 +46,8 @@ Paseo Bots checks an online linked host's plugin list before requesting its Bots
 
 ### Teams on one host
 
+Teams and individual Bots share the **Bot** sidebar section (**个人助手** in Simplified Chinese).
+
 Open **+ → New Team** in the Bot grid. Enter a name, select at least two distinct available local Bots and write one set of instructions. To propose a team in a foreground Bot chat, ask “Create a release team with Research and Review. Have them check sources and permissions, then summarize together.” Use `bot_list` to resolve IDs and `team_draft` to propose or revise only changed fields with the current version. Put ambiguous or missing names in `missing`. Only a user can confirm the card. The originating Bot joins only if selected. An optional first task goes into an empty composer for the user to send.
 
 Open the team from the grid. Use Paseo's native tabs for separate discussions. The sidebar settings button edits the team's name, roster and instructions. Confirm removals together when saving. Saving and dispatching a new batch require at least two available Bots. A smaller roster retains its history and can be edited to add members. Archive stops work and retains history. Restore from the archive icon and explicitly resume unfinished tasks from progress. A restored or new session loads the saved instructions on its next interactive open. A running turn keeps the context it started with.
@@ -232,6 +234,8 @@ The feature list was checked against Paseo Bots 0.4.0-beta.8. Verify compatibili
 [Product README](https://github.com/zwmmm/paseo-bots-plugin/blob/295721459ba2c1caff3435623b4cd01127156b7f/README.md) · [Feature overview](https://github.com/zwmmm/paseo-bots-plugin/blob/295721459ba2c1caff3435623b4cd01127156b7f/OVERVIEW.md) · [Server tools and permissions](https://github.com/zwmmm/paseo-bots-plugin/blob/295721459ba2c1caff3435623b4cd01127156b7f/index.server.ts) · [Bot settings](https://github.com/zwmmm/paseo-bots-plugin/blob/295721459ba2c1caff3435623b4cd01127156b7f/client/settings.tsx) · [Email guide](https://github.com/zwmmm/paseo-bots-plugin/blob/295721459ba2c1caff3435623b4cd01127156b7f/docs/email.md)
 
 ## Conversation starters
+
+On native phones, check that the avatar, title and actions sit in the upper half of an empty chat. Verify both the creation prompt and a full list of shortcuts. In light and dark themes the editor uses the same neutral border as the list rows.
 
 Each Bot or Team owns up to three manually configured starters. A starter has an optional button name and required instruction text. Blank names display the full instruction. Names and instruction text must be unique within that list. No memory extraction or recommendation service is involved.
 
