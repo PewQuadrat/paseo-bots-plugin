@@ -1,3 +1,4 @@
+import { parseAvatar } from "../shared/avatar";
 import { useRpc, useSubscription, useTranslation, type PluginClientContext, type PluginHostSummary } from "@getpaseo/plugin/client";
 import { QueryClient, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
@@ -142,87 +143,76 @@ export function useAssistantChanges() {
   }).status === "live";
 }
 
+const errorKeys = {
+  AVATAR_INVALID: "avatarInvalid", AVATAR_CONFLICT: "avatarConflict",
+  MCP_INVALID: "mcpInvalid", MCP_INVALID_URL: "mcpUrlHint", MCP_INVALID_COMMAND: "mcpCommandHint",
+  MCP_INVALID_ARGS: "mcpArgsHint", MCP_INVALID_ACCESS: "mcpInvalidAccess",
+  MCP_HOST_ENV_MISSING: "mcpHostEnvMissing", MCP_LOOPBACK_PROXY: "mcpLoopbackProxy",
+  MCP_CONFLICT: "mcpConflict", MCP_CWD_UNVERIFIED: "mcpUnverifiedChat", MCP_OPEN_FAILED: "mcpOpenFailed",
+  MCP_REOPEN_FAILED: "mcpReopenFailed", MCP_PROVIDER_UNSUPPORTED: "mcpUnsupported",
+  MAIL_REFERENCE_EXPIRED: "mailReferenceExpired", MAIL_WRITE_AUTH_REQUIRED: "mailWriteAuth",
+  MAIL_TRASH_UNAVAILABLE: "mailTrashUnavailable", MAIL_SINGLE_FOLDER_REQUIRED: "mailSingleFolder",
+  MAIL_CONNECTION_NOT_FOUND: "mailAccountUnavailable", MAIL_PERMISSION_DENIED: "mailAccessDenied",
+  MAIL_CONNECTION_EXISTS: "mailAlreadyConnected", MAIL_CONNECTION_CHANGED: "mailChanged",
+  MAIL_MICROSOFT_NOT_CONFIGURED: "mailMicrosoftMissing", MAIL_ACCOUNT_MISMATCH: "mailAccountMismatch",
+  MAIL_REAUTHORIZE: "mailReauthorize", MAIL_RECONNECTING: "mailReconnecting",
+  MAIL_RATE_LIMITED: "mailReconnecting", MAIL_CONNECTION_FAILED: "mailConnectionFailed",
+  MAIL_ORGANIZATION_BLOCKED: "mailOrgBlocked", MAIL_AUTH_DECLINED: "mailDeclined",
+  MAIL_CODE_EXPIRED: "mailExpired", MAIL_FOLDER_NOT_FOUND: "mailFolderMissing",
+  MAIL_CONTENT_UNAVAILABLE: "mailContentUnavailable", MAIL_ACCESS_SHARED: "mailAccessShared",
+  MAIL_EXEMPTION_CHANGED: "mailReviewExemptionChanged", MAIL_DEFAULT_CHANGED: "mailDefaultChanged",
+  MAIL_DEFAULT_UNAVAILABLE: "mailDefaultUnavailable", MAIL_DEFAULT_CONFLICT: "mailDefaultConflict",
+  MAIL_DRAFT_NOT_FOUND: "mailReviewAgain", MAIL_SEND_REVIEW_REQUIRED: "mailReviewAgain",
+  MAIL_SEND_REJECTED: "mailSendRejected", MAIL_SEND_NOT_AUTHORIZED: "mailSendDenied",
+  MAIL_DRAFT_CANCELLED: "mailDraftCancelled", MAIL_SEND_RESULT_UNKNOWN: "mailSendUnknown",
+  EVENT_TASK_CHANGED: "eventChanged", EVENT_RECEIVER_UNAVAILABLE: "eventReceiverUnavailable",
+  TRIGGER_CHANGED: "hubNeedsReview",
+  ALREADY_BOUND: "hubAlreadyBound",
+  ARCHIVE_HUB_BOUND: "archiveHubBound",
+  HUB_NOT_CONNECTED: "hubNotConnected",
+  BOT_EXECUTION_UNAVAILABLE: "hubExecutionUnavailable",
+  TRIGGER_NOT_AVAILABLE: "hubTriggerUnavailable",
+  TARGET_MISMATCH: "hubTargetMismatch",
+  PRIMARY_ASSISTANT: "updateAssistantHost",
+  ASSISTANT_BUSY: "assistantBusy",
+  BOT_AGENT_UNAVAILABLE: "botAgentUnavailable", BOT_PROVIDER_UNAVAILABLE: "botProviderUnavailable",
+  BOT_PROFILE_UNAVAILABLE: "agentProfileUnavailable", BOT_MODEL_UNAVAILABLE: "botModelUnavailable",
+  BOT_THINKING_UNAVAILABLE: "botThinkingUnavailable", BOT_MODE_UNAVAILABLE: "botModeUnavailable",
+  BOT_OPTIONS_UNAVAILABLE: "botOptionsUnavailable",
+  MEMORY_CONFLICT: "stale", MEMORY_ID_REQUIRED: "stale",
+  INVALID_EXPIRES_AT: "invalidExpiresAt",
+  BOT_IMPORT_EXPIRED: "reviewImportExpired",
+  REVIEW_NO_CHANGES: "reviewNoChanges",
+  TASK_PROMPT_REQUIRED: "reviewTaskPromptRequired", TASK_CADENCE_UNSUPPORTED: "reviewInvalidTiming",
+  SKILL_EXISTS: "duplicate",
+  INVALID_SKILL_SOURCE: "sourceError",
+  NO_SKILLS_FOUND: "sourceError",
+  AMBIGUOUS_SKILL_SOURCE: "sourceError",
+  INVALID_SKILL_RESOURCE: "sourceError",
+  TASK_AGENT_UNAVAILABLE: "scheduleAgentUnavailable",
+  SCHEDULE_EXPLICIT_MODEL_REQUIRED: "scheduleExplicitModelRequired",
+  SCHEDULE_HOST_MODEL_REFERENCE_UNSUPPORTED: "scheduleModelReferenceUnavailable",
+  TASK_MODE_REQUIRED: "selectSchedulePermissions",
+} as const;
+
 export function assistantErrorKey(code: string) {
-  switch (code) {
-    case "MCP_INVALID": return "mcpInvalid";
-    case "MCP_INVALID_URL": return "mcpUrlHint";
-    case "MCP_INVALID_COMMAND": return "mcpCommandHint";
-    case "MCP_INVALID_ARGS": return "mcpArgsHint";
-    case "MCP_INVALID_ACCESS": return "mcpInvalidAccess";
-    case "MCP_HOST_ENV_MISSING": return "mcpHostEnvMissing";
-    case "MCP_LOOPBACK_PROXY": return "mcpLoopbackProxy";
-    case "MCP_CONFLICT": return "mcpConflict";
-    case "MCP_CWD_UNVERIFIED": return "mcpUnverifiedChat";
-    case "MCP_OPEN_FAILED": return "mcpOpenFailed";
-    case "MCP_REOPEN_FAILED": return "mcpReopenFailed";
-    case "MCP_PROVIDER_UNSUPPORTED": return "mcpUnsupported";
-    case "MAIL_REFERENCE_EXPIRED": return "mailReferenceExpired";
-    case "MAIL_WRITE_AUTH_REQUIRED": return "mailWriteAuth";
-    case "MAIL_TRASH_UNAVAILABLE": return "mailTrashUnavailable";
-    case "MAIL_SINGLE_FOLDER_REQUIRED": return "mailSingleFolder";
-    case "MAIL_CONNECTION_NOT_FOUND": return "mailAccountUnavailable";
-    case "MAIL_PERMISSION_DENIED": return "mailAccessDenied";
-    case "MAIL_CONNECTION_EXISTS": return "mailAlreadyConnected";
-    case "MAIL_CONNECTION_CHANGED": return "mailChanged";
-    case "MAIL_MICROSOFT_NOT_CONFIGURED": return "mailMicrosoftMissing";
-    case "MAIL_ACCOUNT_MISMATCH": return "mailAccountMismatch";
-    case "MAIL_REAUTHORIZE": return "mailReauthorize";
-    case "MAIL_RECONNECTING": return "mailReconnecting";
-    case "MAIL_RATE_LIMITED": return "mailReconnecting";
-    case "MAIL_CONNECTION_FAILED": return "mailConnectionFailed";
-    case "MAIL_ORGANIZATION_BLOCKED": return "mailOrgBlocked";
-    case "MAIL_AUTH_DECLINED": return "mailDeclined";
-    case "MAIL_CODE_EXPIRED": return "mailExpired";
-    case "MAIL_FOLDER_NOT_FOUND": return "mailFolderMissing";
-    case "MAIL_CONTENT_UNAVAILABLE": return "mailContentUnavailable";
-    case "MAIL_ACCESS_SHARED": return "mailAccessShared";
-    case "MAIL_EXEMPTION_CHANGED": return "mailReviewExemptionChanged";
-    case "MAIL_DEFAULT_CHANGED": return "mailDefaultChanged";
-    case "MAIL_DEFAULT_UNAVAILABLE": return "mailDefaultUnavailable";
-    case "MAIL_DEFAULT_CONFLICT": return "mailDefaultConflict";
-    case "MAIL_DRAFT_NOT_FOUND":
-    case "MAIL_SEND_REVIEW_REQUIRED": return "mailReviewAgain";
-    case "MAIL_SEND_REJECTED": return "mailSendRejected";
-    case "MAIL_SEND_NOT_AUTHORIZED": return "mailSendDenied";
-    case "MAIL_DRAFT_CANCELLED": return "mailDraftCancelled";
-    case "MAIL_SEND_RESULT_UNKNOWN": return "mailSendUnknown";
-    case "EVENT_TASK_CHANGED": return "eventChanged";
-    case "EVENT_RECEIVER_UNAVAILABLE": return "eventReceiverUnavailable";
-    case "TRIGGER_CHANGED": return "hubNeedsReview";
-    case "ALREADY_BOUND": return "hubAlreadyBound";
-    case "ARCHIVE_HUB_BOUND": return "archiveHubBound";
-    case "HUB_NOT_CONNECTED": return "hubNotConnected";
-    case "BOT_EXECUTION_UNAVAILABLE": return "hubExecutionUnavailable";
-    case "TRIGGER_NOT_AVAILABLE": return "hubTriggerUnavailable";
-    case "TARGET_MISMATCH": return "hubTargetMismatch";
-    case "PRIMARY_ASSISTANT": return "updateAssistantHost";
-    case "ASSISTANT_BUSY": return "assistantBusy";
-    case "BOT_AGENT_UNAVAILABLE": return "botAgentUnavailable";
-    case "BOT_PROVIDER_UNAVAILABLE": return "botProviderUnavailable";
-    case "BOT_PROFILE_UNAVAILABLE": return "agentProfileUnavailable";
-    case "BOT_MODEL_UNAVAILABLE": return "botModelUnavailable";
-    case "BOT_THINKING_UNAVAILABLE": return "botThinkingUnavailable";
-    case "BOT_MODE_UNAVAILABLE": return "botModeUnavailable";
-    case "BOT_OPTIONS_UNAVAILABLE": return "botOptionsUnavailable";
-    case "MEMORY_CONFLICT": return "stale";
-    case "MEMORY_ID_REQUIRED": return "stale";
-    case "INVALID_EXPIRES_AT": return "invalidExpiresAt";
-    case "BOT_IMPORT_EXPIRED": return "reviewImportExpired";
-    case "REVIEW_NO_CHANGES": return "reviewNoChanges";
-    case "TASK_PROMPT_REQUIRED": return "reviewTaskPromptRequired";
-    case "TASK_CADENCE_UNSUPPORTED": return "reviewInvalidTiming";
-    case "SKILL_EXISTS": return "duplicate";
-    case "INVALID_SKILL_SOURCE":
-    case "NO_SKILLS_FOUND":
-    case "AMBIGUOUS_SKILL_SOURCE":
-    case "INVALID_SKILL_RESOURCE": return "sourceError";
-    case "TASK_AGENT_UNAVAILABLE": return "scheduleAgentUnavailable";
-    case "SCHEDULE_EXPLICIT_MODEL_REQUIRED": return "scheduleExplicitModelRequired";
-    case "SCHEDULE_HOST_MODEL_REFERENCE_UNSUPPORTED": return "scheduleModelReferenceUnavailable";
-    case "TASK_MODE_REQUIRED": return "selectSchedulePermissions";
-  }
+  if (Object.hasOwn(errorKeys, code)) return errorKeys[code as keyof typeof errorKeys];
   if (code.startsWith("SCHEDULE_HOST_")) return "taskUnavailable";
   return code.endsWith("_NOT_FOUND") ? "stale" : "failed";
+}
+
+export function useAvatarPack(id?: string, hostId?: string, revision?: string) {
+  const invoke = useRpc(assistantRpc);
+  return useQuery({
+    queryKey: ["bot-avatar", hostId, id, revision],
+    enabled: Boolean(id && revision), staleTime: Infinity, gcTime: 30_000, retry: false,
+    queryFn: async () => {
+      const call = (hostId && sources.get(hostId)) || invoke;
+      const { avatarJson } = await call({ op: "avatar", id: id!, hostId, revision: revision! });
+      if (!avatarJson) throw new Error("AVATAR_UNAVAILABLE");
+      return parseAvatar(avatarJson);
+    },
+  });
 }
 
 export function useAssistantData(live = false) {
@@ -245,7 +235,7 @@ export function useAssistantData(live = false) {
     await cache.cancelQueries({ queryKey: listKey });
     cache.setQueryData<AssistantResult>(listKey, (previous) => previous?.bots && ({ ...previous,
       bots: previous.bots.map((item) => item.id === input.id && item.hostId === input.hostId
-        ? { ...item, name, portrait, color } : item),
+        ? { ...item, name, portrait, color, avatar: bot.avatar } : item),
     }));
   } });
   async function change(input: Parameters<typeof invoke>[0]) {

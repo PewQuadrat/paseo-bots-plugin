@@ -302,3 +302,18 @@ test("memory edits keep access history and identity, and merge combines labels w
   assert.equal(edited.importance, 1);
   assert.deepEqual(edited.history.map(({ action }) => action), ["add", "merge", "update"]);
 });
+
+test("search ranks the strongest matching field and counts each query token once", async t => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-memory-score-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { createMemoryStore } = await import("../server/memory.ts");
+  const memory = createMemoryStore(root);
+  for (const level of ["l0", "l1", "l2"]) {
+    await memory.upsert("primary", { category: "facts", l0: level, l1: "notes", l2: "body", mode: "add",
+      [level]: "apple apple pear" });
+  }
+  const { results } = await memory.search("primary", { query: "apple apple" });
+  assert.deepEqual(results.map(r => r.score), [0.69, 0.69, 0.5317]);
+  const duplicate = await memory.upsert("primary", { category: "facts", l2: "apple pear", l1: "notes" });
+  assert.equal(duplicate.candidates[0].similarity, 1);
+});

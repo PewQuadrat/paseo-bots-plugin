@@ -127,7 +127,9 @@ test("registers the assistant list in the default sidebar", () => {
   });
   contribute(client);
   assert.deepEqual(registered, [["addSidebarHeaderItem", "assistants"], ["addSettingsScreen", "approvals"],
-    ["addScreen", "open-chat"], ["addTimelineRenderer", "bot-starter"], ["addTimelineRenderer", "team-row"], ["addTimelineRenderer", "bot-schedule-result"], ["addTimelineRenderer", "bot-mail-card"], ["addTimelineRenderer", "bot-connect-app"], ["addTimelineRenderer", "bot-obsidian-review"], ["addTimelineRenderer", "bot-change-review"], ["addAttachmentSource", "bot-delegation"], ["addComposerItem", "bot-delegation"], ["addTimelineRenderer", "bot-delegation-started"], ["addTimelineTransformer", "bot-delegation-receipt"], ["addTimelineTransformer", "mail-connection-card"],
+    ["addScreen", "open-chat"], ["addTimelineRenderer", "bot-starter"], ["addTimelineRenderer", "team-row"], ["addTimelineRenderer", "bot-schedule-result"], ["addTimelineRenderer", "bot-mail-card"], ["addTimelineRenderer", "bot-connect-app"], ["addTimelineRenderer", "bot-minutes-meeting"],
+    ["addTimelineRenderer", "bot-minutes-recap"],
+    ["addTimelineRenderer", "bot-obsidian-review"], ["addTimelineRenderer", "bot-change-review"], ["addAttachmentSource", "bot-delegation"], ["addComposerItem", "bot-delegation"], ["addTimelineRenderer", "bot-delegation-started"], ["addTimelineTransformer", "bot-delegation-receipt"], ["addTimelineTransformer", "mail-connection-card"],
     ["addTimelineTransformer", "private-mcp-authentication"], ["addTimelineRenderer", "private-mcp-authentication"]]);
 });
 
@@ -1175,4 +1177,28 @@ test("a member bubble opens its own session during generation and renders the pu
     pressHandlers.clear();
     client.clear();
   }
+});
+
+test("Team tiles combine all sessions without mixing badges between teams", () => {
+  const { teamTiles } = loadModule(resolve(import.meta.dirname, "../client/teams"));
+  const teams = ["a", "b", "c"].map(id => ({ id, name: id }));
+  const sessions = [
+    { team: "a", main: "one", unread: "first", approvals: {}, tasks: [{ state: "working" }] },
+    { team: "b", main: "two", approvals: { member: {} }, tasks: [] },
+    { team: "a", main: "three", unread: "next", approvals: {}, tasks: [{ state: "failed" }, { state: "lost" }] },
+  ];
+  const tiles = teamTiles(teams, sessions, "host", false);
+  assert.deepEqual(tiles.map(t => [t.id, t.running, t.waiting, t.unread]), [
+    ["a", true, true, { failed: true, id: "first", agentId: "one" }],
+    ["b", false, true, undefined],
+    ["c", false, false, undefined],
+  ]);
+});
+
+test("specific errors take precedence over schedule and missing-resource fallbacks", () => {
+  const { assistantErrorKey } = loadModule(resolve(import.meta.dirname, "../client/data"));
+  for (const [code, expected] of [
+    ["MAIL_DRAFT_NOT_FOUND", "mailReviewAgain"], ["SCHEDULE_HOST_MODEL_REFERENCE_UNSUPPORTED", "scheduleModelReferenceUnavailable"],
+    ["SCHEDULE_HOST_OFFLINE", "taskUnavailable"], ["BOT_NOT_FOUND", "stale"], ["constructor", "failed"], ["", "failed"],
+  ]) assert.equal(assistantErrorKey(code), expected);
 });

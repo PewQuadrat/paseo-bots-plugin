@@ -1,3 +1,4 @@
+import { useAvatarDraft } from "./avatar-field";
 import { StarterSettings, type StarterTab } from "./starter-settings";
 import { useToast } from "@getpaseo/plugin/client/ui";
 import { SelectField } from "./rnr/select";
@@ -61,10 +62,13 @@ function ProfileEditor({ theme, data, bot, hostId, hosts, currentHostId, current
   reachableHostIds, registeredHostIds, onClose }: {
   theme: Theme; data: AssistantData; bot?: Bot; hostId?: string; onClose(): void;
 } & HostOptions) {
+  const avatarDraft = useAvatarDraft(bot);
   const [profile, setProfile] = useState<Profile>(() => ({
     name: bot?.name ?? "", role: bot?.role ?? "", portrait: bot?.portrait ?? "bean", color: bot?.color ?? defaultBotColor,
     delegationNote: bot?.delegationNote ?? "", defaultMailboxId: bot?.defaultMailboxId,
   }));
+  const [original] = useState(profile);
+  const savedAvatarOnly = avatarDraft.saved && avatarDraft.custom && !avatarDraft.candidate && profile === original;
   const [hovered, setHovered] = useState<string | null>(null);
   const tooltip = { hovered, setHovered };
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -88,18 +92,21 @@ function ProfileEditor({ theme, data, bot, hostId, hosts, currentHostId, current
       requestNameFocus((count) => count + 1);
       return;
     }
-    if (colorValidation.current?.validate() === false) return;
+    if (avatarDraft.blocked || colorValidation.current?.validate() === false) return;
     if (!bot && !selectedHostAvailable) return setError(t("hostUnavailable"));
-    const { name, role, agentConfig, defaultMailboxId, ...fields } = profile;
+    const { name, role, agentConfig, defaultMailboxId, portrait, color, ...fields } = profile;
+    const presetChanged = portrait !== original.portrait || color !== original.color;
+    const avatar = avatarDraft.change ?? (presetChanged && !avatarDraft.custom ? { expected: null, file: null } : undefined);
     const result = await change(bot
-      ? { op: "update", id: bot.id, hostId, profile: {
+      ? { op: "update", id: bot.id, hostId, avatar, profile: {
         ...fields,
+        ...(presetChanged && !avatarDraft.custom && { portrait, color }),
         agentConfig,
         ...(name !== bot.name && { name }),
         ...(role !== bot.role && { role }),
         ...(defaultMailboxId !== bot.defaultMailboxId && { defaultMailboxId }),
       } }
-      : { op: "create", profile, hostId: selectedHostId });
+      : { op: "create", profile, avatar: avatarDraft.change, hostId: selectedHostId });
     if (result) onClose();
   }
   async function toggleArchived(target: Bot) {
@@ -135,7 +142,7 @@ function ProfileEditor({ theme, data, bot, hostId, hosts, currentHostId, current
     {!selectedHostAvailable && <ModalText theme={theme} muted size="caption">{t("hostUnavailable")}</ModalText>}
   </>;
   return <View style={{ gap: 16 }}>
-    <BotProfileFields {...{ theme, data, hostField, nameFocusRequest, colorValidation }} id={bot?.id} hostId={selectedHostId}
+    <BotProfileFields {...{ avatarDraft, theme, data, hostField, nameFocusRequest, colorValidation }} id={bot?.id} hostId={selectedHostId}
       roleExtra={bot && <DefaultMailboxField {...{ theme, data, hostId }} id={bot.id} value={profile.defaultMailboxId ?? ""}
         onChange={(value) => setProfile((current) => ({ ...current, defaultMailboxId: value || null }))} />}
       nameError={nameFocusRequest > 0 && !profile.name.trim() ? t("nameRequired") : undefined}
@@ -149,9 +156,9 @@ function ProfileEditor({ theme, data, bot, hostId, hosts, currentHostId, current
       <Button {...{ theme }} iconOnly tooltip={tooltip} label={t(bot.archivedAt ? "restoreBot" : "archiveBot")} icon={bot.archivedAt ? "ArchiveRestore" : "Archive"}
         disabled={pending} busy={pendingInput?.op === "archive" || pendingInput?.op === "restore"} onPress={() => void toggleArchived(bot)} />
     </View>}>
-      <Button {...{ theme }} quiet label={t("cancel")} onPress={onClose} disabled={pending} />
-      <Button {...{ theme }} primary label={t(pendingInput?.op === "update" || pendingInput?.op === "create" ? "savingBot" : bot ? "save" : "create")} onPress={() => void save()}
-        busy={pending && pendingInput?.op !== "archive" && pendingInput?.op !== "restore"} disabled={pending || (!bot && !selectedHostAvailable)} />
+      <Button {...{ theme }} quiet label={t(savedAvatarOnly ? "avatarClose" : "cancel")} onPress={onClose} disabled={pending} />
+      {!savedAvatarOnly && <Button {...{ theme }} primary label={t(pendingInput?.op === "update" || pendingInput?.op === "create" ? "savingBot" : bot ? "save" : "create")} onPress={() => void save()}
+        busy={pending && pendingInput?.op !== "archive" && pendingInput?.op !== "restore"} disabled={pending || avatarDraft.blocked || (!bot && !selectedHostAvailable)} />}
     </ActionBar>
   </View>;
 }

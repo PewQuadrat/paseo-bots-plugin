@@ -441,8 +441,8 @@ function ReviewCard({ client, id, row, scope, theme, host, locked, loadDrafts, s
   }} style={{
     ...reviewScrollMargin, maxHeight, borderWidth: 1, borderColor: theme.colors.border, borderRadius: 12, backgroundColor: theme.colors.surface0,
   }}>
-    <CardHeader testID="paseo-bots-review-header" style={{ gap: 4, paddingHorizontal: 16, paddingVertical: 12,
-      borderBottomWidth: active ? 1 : 0, borderColor: theme.colors.border }} accessibilityLiveRegion="polite">
+    <CardHeader testID="paseo-bots-review-header" style={{ gap: 4, paddingHorizontal: width && width < 396 ? 12 : 16,
+      paddingTop: width && width < 396 ? 12 : 16, paddingBottom: active ? 0 : 12 }} accessibilityLiveRegion="polite">
       {active?.kind === "event-task.change" ? <View style={{ ...wrapRow, justifyContent: "space-between" }}>
         <CardTitle theme={theme} icon={icon}>{title}</CardTitle>{status}
       </View> : active?.kind === "bot.create" ? <View style={{ ...wrapRow, justifyContent: "space-between", alignItems: "flex-start" }}>

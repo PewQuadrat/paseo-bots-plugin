@@ -81,7 +81,7 @@ export function dispatch(d: Discussion, items: { member: string; task: string; r
     throw Error("teamInvalid");
   d.batch++;
   d.paused = false;
-  const tasks = items.map(({ member, task, role }) => {
+  return items.map(({ member, task, role }) => {
     const t: Task = {
       id: randomUUID(),
       batch: d.batch,
@@ -97,34 +97,32 @@ export function dispatch(d: Discussion, items: { member: string; task: string; r
     enqueue(d, t, member, task);
     return t;
   });
-  return tasks;
 }
 export function decide(d: Discussion, post?: Post) {
   if (d.closed || d.paused) return;
+  const questions = Object.values(d.questions);
+  const batches = new Map<number, boolean>();
   const keys: string[] = [];
   for (const t of d.tasks) {
+    batches.set(t.batch, batches.get(t.batch) !== false && t.state === "complete" && !questions.includes(t.id));
     if (!["working", "complete", "stopped"].includes(t.state))
       keys.push(t.batch + ":" + t.id + ":" + t.state + ":" + t.revision);
   }
-  for (const batch of new Set(d.tasks.map((t) => t.batch))) {
-    const tasks = d.tasks.filter((t) => t.batch === batch);
-    if (tasks.every((t) => t.state === "complete" && !Object.values(d.questions).includes(t.id)))
-      keys.push(batch + ":summary");
-  }
+  for (const [batch, complete] of batches) if (complete) keys.push(batch + ":summary");
+  if (!keys.length && !d.wakes.length) return;
+  const known = new Set<string>();
   for (const wake of d.wakes) {
-    if (wake.state !== "pending") continue;
-    wake.keys = wake.keys.filter((key) => keys.includes(key));
-    if (!wake.keys.length) wake.state = "stopped";
+    if (wake.state === "pending") {
+      wake.keys = wake.keys.filter(key => keys.includes(key));
+      if (!wake.keys.length) wake.state = "stopped";
+    }
+    for (const key of wake.keys) known.add(key);
   }
-  const fresh = keys.filter((key) => !d.wakes.some((w) => w.keys.includes(key)));
+  const fresh = keys.filter(key => !known.has(key));
   if (!fresh.length) return;
-  const pending = d.wakes.find((w) => w.state === "pending");
+  const pending = d.wakes.find(w => w.state === "pending");
   if (pending) pending.keys.push(...fresh);
-  else {
-    const id = randomUUID();
-
-    d.wakes.push({ id, keys: fresh, state: "pending", post: post?.id });
-  }
+  else d.wakes.push({ id: randomUUID(), keys: fresh, state: "pending", post: post?.id });
 }
 export function pause(d: Discussion, t: Task, state: Task["state"], reason: string) {
   t.state = state;
@@ -173,10 +171,9 @@ export function publish(d: Discussion, members: Face[], from: string, turn: stri
   )
     throw Error("teamInvalid");
   const target = members.find((m) => m.id === (question?.author.id ?? input.target));
-  if (action === "comment") {
-    const duplicate = d.posts.find(
-      (x) => x.turn === turn && x.author.id === from && x.taskId === taskId && x.action === action && x.text === text,
-    );
+  if (action === "comment" || (action === "ask" && target && target.id !== from)) {
+    const duplicate = d.posts.find(p => p.turn === turn && p.author.id === from && p.taskId === taskId &&
+      p.action === action && p.text === text && (action === "comment" || p.target?.id === target?.id));
     if (duplicate) return duplicate;
   }
   const post: Post = {
@@ -194,16 +191,6 @@ export function publish(d: Discussion, members: Face[], from: string, turn: stri
   };
   if (action === "ask" || action === "handoff") {
     if (!target || target.id === from) throw Error("teamInvalid");
-    const repeated = d.posts.find(
-      (x) =>
-        x.turn === turn &&
-        x.author.id === from &&
-        x.taskId === taskId &&
-        x.action === action &&
-        x.target?.id === target.id &&
-        x.text === text,
-    );
-    if (action === "ask" && repeated) return repeated;
     if (action === "handoff" && Object.values(d.questions).includes(t.id)) throw Error("teamPending");
     const pair = [from, target.id].sort().join("/");
     t.requests = t.requests.filter((at) => at > Date.now() - 86400000);

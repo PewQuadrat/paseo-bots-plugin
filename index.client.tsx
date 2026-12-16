@@ -1,3 +1,5 @@
+import { MeetingCard, MeetingRecapCard } from "./client/meetings";
+import { meetingCard, meetingCardKind, meetingRecap, meetingRecapKind } from "./shared/meetings";
 import { StarterChat } from "./client/starter-chat";
 import { STARTER_ROW, starterRow } from "./shared/starters";
 import { TeamRow } from "./client/teams";
@@ -10,9 +12,10 @@ import { MAIL_CARD_KIND, mailCard } from "./shared/mail";
 import { setMailSettingsNavigation } from "./client/mail-settings";
 import { MailCard } from "./client/mail-card";
 import { mailConnectionTimeline } from "./client/mail-timeline";
+import type { ZodType } from "zod";
 import { useEffect } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { type PluginClientContext, type PluginScreenProps, type PluginSidebarItemProps } from "@getpaseo/plugin/client";
+import { type PluginClientContext, type PluginTimelineRendererContribution, type PluginScreenProps, type PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { AssistantSidebar } from "./client/sidebar";
 import { connectAssistantHost } from "./client/data";
 import { messages } from "./client/strings";
@@ -82,35 +85,37 @@ export default function contribute(client: PluginClientContext) {
     id: "approvals", title: messages.message("pluginSettings"), icon: "ClipboardCheck", Component: Settings,
   });
   const removeNavigation = client.addScreen({ id: "open-chat", title: messages.message("assistants"), Component: OpenChat });
+  function cachedCard<S extends ZodType>(kind: string, schema: S, Card: PluginTimelineRendererContribution<S>["Component"]) {
+    return client.addTimelineRenderer({ kind, version: 1, schema,
+      Component: props => <QueryClientProvider client={cache}><Card {...props} /></QueryClientProvider>,
+    });
+  }
+  const navigate = (serverId: string) => (agentId: string) =>
+    client.openScreen({ screenId: "open-chat", params: { agentId, serverId } });
   const removeStarters = client.addTimelineRenderer({
     kind: STARTER_ROW, version: 1, schema: starterRow,
     Component: props => <QueryClientProvider client={cache}><UiMetrics compact={props.layout.compact || props.layout.platform !== "web"}>
-      <StarterChat {...props} navigate={agentId => client.openScreen({ screenId: "open-chat", params: { agentId, serverId: props.host.id } })} />
+      <StarterChat {...props} navigate={navigate(props.host.id)} />
     </UiMetrics></QueryClientProvider>,
   });
   const removeTeamRow = client.addTimelineRenderer({
     kind: TEAM_ROW, version: 1, schema: teamRow,
     Component: props => <QueryClientProvider client={cache}><UiMetrics compact={props.layout.compact || props.layout.platform !== "web"}>
-      <TeamRow {...props} intro={team => <StarterChat {...props} item={{ ...props.item, data: { owner: "team:" + team.id } }}
-        navigate={agentId => client.openScreen({ screenId: "open-chat", params: { agentId, serverId: props.host.id } })} />} navigate={agentId => client.openScreen({ screenId: "open-chat", params: { agentId, serverId: props.host.id } })} />
+      <TeamRow {...props} navigate={navigate(props.host.id)} intro={team =>
+        <StarterChat {...props} item={{ ...props.item, data: { owner: "team:" + team.id } }} navigate={navigate(props.host.id)} />} />
     </UiMetrics></QueryClientProvider>,
   });
   const removeResult = client.addTimelineRenderer({
     kind: SCHEDULE_RESULT_KIND, version: 1, schema: scheduledResult,
     Component: (props) => <QueryClientProvider client={cache}><ScheduledResult {...props} openScreen={client.openScreen} /></QueryClientProvider>,
   });
-  const removeMail = client.addTimelineRenderer({
-    kind: MAIL_CARD_KIND, version: 1, schema: mailCard,
-    Component: (props) => <QueryClientProvider client={cache}><MailCard {...props} /></QueryClientProvider>,
+  const removeMail = cachedCard(MAIL_CARD_KIND, mailCard, MailCard);
+  const removeConnect = cachedCard(connectCardKind, connectCard, ConnectCard);
+  const removeMeeting = cachedCard(meetingCardKind, meetingCard, MeetingCard);
+  const removeMeetingRecap = client.addTimelineRenderer({
+    kind: meetingRecapKind, version: 1, schema: meetingRecap, Component: MeetingRecapCard,
   });
-  const removeConnect = client.addTimelineRenderer({
-    kind: connectCardKind, version: 1, schema: connectCard,
-    Component: (props) => <QueryClientProvider client={cache}><ConnectCard {...props} /></QueryClientProvider>,
-  });
-  const removeObsidianReview = client.addTimelineRenderer({
-    kind: obsidianReviewKind, version: 1, schema: obsidianReviewCard,
-    Component: (props) => <QueryClientProvider client={cache}><ObsidianReview {...props} /></QueryClientProvider>,
-  });
+  const removeObsidianReview = cachedCard(obsidianReviewKind, obsidianReviewCard, ObsidianReview);
   const removeReview = client.addTimelineRenderer({
     kind: REVIEW_KIND, version: 1, schema: reviewRow, Component: reviews.Timeline,
   });
@@ -129,7 +134,6 @@ export default function contribute(client: PluginClientContext) {
   const removeDelegationTimeline = client.addTimelineTransformer?.(delegationTimeline);
   const removeMailTimeline = client.addTimelineTransformer?.(mailConnectionTimeline);
   const removeMcpTimeline = client.addTimelineTransformer?.(privateMcpTimeline);
-  const removeMcpAuth = client.addTimelineRenderer({ kind: privateMcpAuthKind, version: 1, schema: privateMcpAuth,
-    Component: (props) => <QueryClientProvider client={cache}><PrivateMcpAuthNotice {...props} /></QueryClientProvider> });
-  return () => { disposed = true; removeStarters(); removeTeamRow(); removeSettingsNavigation?.(); removeShortcuts?.(); removeMcpTimeline?.(); removeMcpAuth(); removeMailTimeline?.(); removeDelegationTimeline?.(); removeDelegationStarted(); removeDelegation?.(); removeDelegationSource?.(); reviews.dispose(); removeReview(); removeObsidianReview(); removeConnect(); removeMail(); removeSidebar(); removeSettings(); removeNavigation(); removeResult(); disconnect(); };
+  const removeMcpAuth = cachedCard(privateMcpAuthKind, privateMcpAuth, PrivateMcpAuthNotice);
+  return () => { disposed = true; removeStarters(); removeTeamRow(); removeSettingsNavigation?.(); removeShortcuts?.(); removeMcpTimeline?.(); removeMcpAuth(); removeMailTimeline?.(); removeDelegationTimeline?.(); removeDelegationStarted(); removeDelegation?.(); removeDelegationSource?.(); reviews.dispose(); removeReview(); removeObsidianReview(); removeMeeting(); removeMeetingRecap(); removeConnect(); removeMail(); removeSidebar(); removeSettings(); removeNavigation(); removeResult(); disconnect(); };
 }

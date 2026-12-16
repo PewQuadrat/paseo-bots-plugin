@@ -32,6 +32,7 @@ import {
   Field,
   FormCard,
   ModalText,
+  Muted,
   Portrait,
   TextAction,
   Tooltip,
@@ -44,7 +45,8 @@ import { SelectPopup } from "./select-popup";
 import { Text } from "./rnr/text";
 
 type Input = z.infer<typeof teamInput>;
-type Props = { theme: Theme; bots: Bot[]; hostId: string };
+type TeamView = { theme: Theme; bots: Bot[] };
+type Props = TeamView & { hostId: string };
 const roster = (ids: string[], bots: Bot[]) => ids.flatMap((id) => bots.filter((b) => b.id === id));
 export function useTeams(hostId: string) {
   const invoke = useRpc(teamRpc);
@@ -89,28 +91,23 @@ export function useTeams(hostId: string) {
   };
 }
 export function teamTiles(teams: Team[], sessions: Progress[], hostId: string, offline: boolean): Bot[] {
-  return teams.map((team) => {
-    const ds = sessions.filter((d) => d.team === team.id);
-    const tasks = ds.flatMap((d) => d.tasks);
-    const failed = ds.some((d) => d.uncertain) || tasks.some((x) => ["failed", "uncertain"].includes(x.state));
-    const unread = ds.find((d) => d.unread);
+  const grouped = new Map<string, Progress[]>();
+  for (const session of sessions) {
+    const group = grouped.get(session.team);
+    if (group) group.push(session);
+    else grouped.set(session.team, [session]);
+  }
+  return teams.map(({ id, name, archivedAt, agentId, memoryEnabled }) => {
+    const group = grouped.get(id) ?? [];
+    const unread = group.find(s => s.unread);
+    const failed = group.some(s => s.uncertain || s.tasks.some(t => t.state === "failed" || t.state === "uncertain"));
     return {
-      id: team.id,
-      name: team.name,
-      hostId,
-      archivedAt: team.archivedAt,
-      agentId: team.agentId ?? null,
-      primary: false,
-      memoryEnabled: team.memoryEnabled ?? true,
-      portrait: "square",
-      color: defaultBotColor,
-      role: "",
-      offline,
-      waiting:
-        ds.some((d) => Object.keys(d.approvals).length > 0) ||
-        tasks.some((x) => ["lost", "decision", "limit"].includes(x.state)),
-      running: ds.some((d) => d.running) || tasks.some((x) => x.state === "working"),
-      unread: unread || failed ? { failed, id: unread?.unread ?? team.id, agentId: unread?.main } : undefined,
+      id, name, hostId, archivedAt, agentId: agentId ?? null, primary: false, memoryEnabled: memoryEnabled ?? true,
+      portrait: "square", color: defaultBotColor, role: "", offline,
+      waiting: group.some(s => Object.keys(s.approvals).length > 0 ||
+        s.tasks.some(t => ["lost", "decision", "limit"].includes(t.state))),
+      running: group.some(s => s.running || s.tasks.some(t => t.state === "working")),
+      unread: unread || failed ? { failed, id: unread?.unread ?? id, agentId: unread?.main } : undefined,
     };
   });
 }
@@ -133,14 +130,8 @@ export function TeamAvatar({ faces, size = 30 }: { faces: Face[]; size?: number 
     </View>
   );
 }
-export function TeamMenu({
-  theme,
-  more = false,
-  items,
-}: {
-  theme: Theme;
-  more?: boolean;
-  items: [string, string, () => void][];
+export function TeamMenu({ theme, more = false, items }: {
+  theme: Theme; more?: boolean; items: [string, string, () => void][];
 }) {
   const { t } = useTranslation(messages),
     anchor = useRef<View>(null),
@@ -149,25 +140,11 @@ export function TeamMenu({
   const label = t(more ? "teamMore" : "teamAdd");
   return (
     <View ref={anchor} collapsable={false}>
-      <Button
-        theme={theme}
-        compact={!more}
-        iconOnly
-        icon={more ? "Ellipsis" : "Plus"}
-        label={label}
-        onPress={() => setShow(!show)}
-      />
+      <Button theme={theme} compact={!more} iconOnly icon={more ? "Ellipsis" : "Plus"}
+        label={label} onPress={() => setShow(!show)} />
       {show && (
-        <SelectPopup
-          anchor={anchor}
-          id={id}
-          menu
-          label={label}
-          theme={theme}
-          desiredHeight={items.length * 48 + 16}
-          minWidth={more ? 180 : 220}
-          onClose={() => setShow(false)}
-        >
+        <SelectPopup {...{ anchor, id, label, theme }} menu desiredHeight={items.length * 48 + 16}
+          minWidth={more ? 180 : 220} onClose={() => setShow(false)}>
           {items.map(([label, icon, action]) => (
             <Pressable
               key={label}
@@ -189,25 +166,12 @@ export function TeamMenu({
     </View>
   );
 }
-function Grid({
-  theme,
-  bots,
-  ids,
-  selected,
-  toggle,
-  removing,
-  status,
-}: {
-  theme: Theme;
-  bots: Bot[];
-  ids: string[];
-  selected?: string[];
-  toggle?: (id: string) => void;
-  removing?: string[];
-  status?: (id: string) => string;
+function Grid({ theme, bots, ids, selected, toggle, removing, status }: TeamView & {
+  ids: string[]; selected?: string[]; toggle?: (id: string) => void;
+  removing?: string[]; status?: (id: string) => string;
 }) {
-  const { t } = useTranslation(messages),
-    { inset } = useUiMetrics();
+  const { t } = useTranslation(messages);
+  const { inset } = useUiMetrics();
   const [width, setWidth] = useState(0);
   const gap = 4;
   const columns = Math.max(1, Math.floor((width + gap) / (68 + gap)));
@@ -292,30 +256,25 @@ function TeamMemory({ theme, id, hostId }: { theme: Theme; id: string; hostId: s
   return <Collection {...{ theme, id, hostId, data, details }} tab="memory" locale={data.locale} />;
 }
 
-export function TeamEditor({
-  theme,
-  bots,
-  hostId,
-  team,
-  draft,
-  close,
-  open,
-  addBot,
-  starterTab,
-}: { starterTab?: StarterTab; team?: Team; draft?: Draft; close: () => void; open: (id: string) => void; addBot: () => void } & Props) {
-  const { t } = useTranslation(messages),
-    { inset } = useUiMetrics();
+export function TeamEditor({ theme, bots, hostId, team, draft, close, open, addBot, starterTab }: Props & {
+  starterTab?: StarterTab; team?: Team; draft?: Draft; close(): void; open(id: string): void; addBot(): void;
+}) {
+  const { t } = useTranslation(messages);
+  const { inset } = useUiMetrics();
   const { sessions, run, error, setError, label, pending, teams } = useTeams(hostId);
   const data = useAssistantData();
   const [tab, setTab] = useState<"starterTeam" | "starters" | "memory">(starterTab ? "starters" : "starterTeam");
   const [visited, visit] = useState(!!starterTab);
-  const [editingVersion] = useState((draft ?? team)?.version);
+  const initial = draft ?? team;
+  const [editingVersion] = useState(initial?.version);
   const [profile, set] = useState<TeamProfile>(() => ({
-    name: (draft ?? team)?.name ?? "",
-    instructions: (draft ?? team)?.instructions ?? "",
-    members: (draft ?? team)?.members ?? [],
-    agentConfig: (draft ?? team)?.agentConfig,
+    name: initial?.name ?? "", instructions: initial?.instructions ?? "",
+    members: initial?.members ?? [], agentConfig: initial?.agentConfig,
   }));
+  function update(fields: Partial<TeamProfile>) {
+    setError("");
+    set({ ...profile, ...fields });
+  }
   const { members, name, instructions } = profile;
   const [selection, pick] = useState<string[]>();
   const [query, search] = useState("");
@@ -323,7 +282,8 @@ export function TeamEditor({
   const nameRef = useRef<TextInput>(null),
     rulesRef = useRef<TextInput>(null);
   const available = bots.filter((b) => !b.archivedAt);
-  const filtered = available.filter((b) => b.name.toLowerCase().includes(query.trim().toLowerCase()));
+  const searchTerm = query.trim().toLowerCase();
+  const filtered = selection && searchTerm ? available.filter(b => b.name.toLowerCase().includes(searchTerm)) : available;
   const removed = team?.members.filter((id) => !members.includes(id)) ?? [];
   const duplicate = teams?.find((x) => x.name === name.trim() && x.id !== team?.id);
   const start = () => {
@@ -337,19 +297,11 @@ export function TeamEditor({
     else close();
     setError("");
   };
-  const title = selection
-    ? t("teamPick")
-    : confirm === "remove"
-      ? t("teamRemove", {
-          names: roster(removed, bots)
-            .map((b) => b.name)
-            .join("、"),
-        })
-      : confirm === "archive"
-        ? t("teamArchive")
-        : confirm === "restore"
-          ? t("teamRestore")
-          : (team?.name ?? t(draft ? "teamEdit" : "teamNew"));
+  const title = selection ? t("teamPick")
+    : confirm === "remove" ? t("teamRemove", { names: roster(removed, bots).map(b => b.name).join("、") })
+    : confirm === "archive" ? t("teamArchive")
+    : confirm === "restore" ? t("teamRestore")
+    : team?.name ?? t(draft ? "teamEdit" : "teamNew");
   const faces = roster(members, bots);
   async function save() {
     if (confirm !== "archive" && confirm !== "restore") {
@@ -370,7 +322,7 @@ export function TeamEditor({
     const r = await run({
       op: confirm === "archive" || confirm === "restore" ? confirm : draft ? "update" : "save",
       main: draft?.agentId,
-      id: (draft ?? team)?.id,
+      id: initial?.id,
       version: editingVersion,
       profile,
       confirmed: confirm === "remove",
@@ -379,8 +331,9 @@ export function TeamEditor({
     close();
     if (!team && r.team) open(r.team.id);
   }
-  const tasks =
-    sessions?.filter((s) => s.team === team?.id).flatMap((d) => d.tasks.filter((t) => t.state === "working")) ?? [];
+  const tasks = confirm === "archive" ? sessions?.filter(s => s.team === team?.id)
+    .flatMap(s => s.tasks.filter(task => task.state === "working")) ?? [] : [];
+  const cancel = <Button theme={theme} label={t("cancel")} onPress={back} />;
   return (
     <Modal
       open
@@ -401,17 +354,8 @@ export function TeamEditor({
         ) : selection ? (
           <>
             {available.length > 0 && (
-              <Field
-                theme={theme}
-                hideLabel
-                label={t("teamSearch")}
-                placeholder={t("teamSearch")}
-                value={query}
-                onChangeText={(text) => {
-                  setError("");
-                  search(text);
-                }}
-              />
+              <Field theme={theme} hideLabel label={t("teamSearch")} placeholder={t("teamSearch")} value={query}
+                onChangeText={text => { setError(""); search(text); }} />
             )}
             {filtered.length ? (
               <Grid
@@ -449,7 +393,7 @@ export function TeamEditor({
             )}
             {available.length > 0 && (
               <ActionBar>
-                <Button theme={theme} label={t("cancel")} onPress={back} />
+                {cancel}
                 <Button
                   theme={theme}
                   primary
@@ -473,17 +417,14 @@ export function TeamEditor({
                 {team?.name}
               </ModalText>
             )}
-            {confirm === "archive" &&
-              tasks.map((x) => (
-                <ModalText key={x.id} theme={theme}>
-                  {bots.find((b) => b.id === x.owner)?.name} · {x.task}
-                </ModalText>
-              ))}
+            {tasks.map(task => (
+              <ModalText key={task.id} theme={theme}>{bots.find(b => b.id === task.owner)?.name} · {task.task}</ModalText>
+            ))}
             <ModalText theme={theme}>
               {t(confirm === "archive" ? "teamArchiveHint" : confirm === "restore" ? "teamRestoreHint" : "teamRemoveHint")}
             </ModalText>
             <ActionBar>
-              <Button theme={theme} label={t("cancel")} onPress={back} />
+              {cancel}
               <Button
                 theme={theme}
                 danger={confirm !== "restore"}
@@ -497,18 +438,8 @@ export function TeamEditor({
           </>
         ) : (
           <>
-            <Field
-              theme={theme}
-              inputRef={nameRef}
-              label={t("teamName")}
-              value={name}
-              maxLength={120}
-              placeholder={t("teamExample")}
-              onChangeText={(name) => {
-                setError("");
-                set({ ...profile, name });
-              }}
-            />
+            <Field theme={theme} inputRef={nameRef} label={t("teamName")} value={name} maxLength={120}
+              placeholder={t("teamExample")} onChangeText={name => update({ name })} />
             <View style={{ ...row, justifyContent: "space-between" }}>
               <ModalText theme={theme} strong>
                 {t("teamMembers")}
@@ -522,29 +453,14 @@ export function TeamEditor({
                 <Button theme={theme} outline icon="Plus" label={t("teamAdd")} onPress={start} />
               </View>
             )}
-            <Field
-              theme={theme}
-              inputRef={rulesRef}
-              label={t("teamInstructions")}
-              multiline
-              maxLength={16000}
-              value={instructions}
-              placeholder={t("teamHint")}
-              onChangeText={(instructions) => {
-                setError("");
-                set({ ...profile, instructions });
-              }}
-            />
-            <BotAgentSettings theme={theme} data={data} hostId={hostId} pending={pending}
-              title={t("teamModel")} defaultsHint={t("teamModelHint")} config={profile.agentConfig}
-              onChange={agentConfig => {
-                setError("");
-                set({ ...profile, agentConfig });
-              }} />
+            <Field theme={theme} inputRef={rulesRef} label={t("teamInstructions")} value={instructions}
+              multiline maxLength={16000} placeholder={t("teamHint")} onChangeText={instructions => update({ instructions })} />
+            <BotAgentSettings {...{ theme, data, hostId, pending }} title={t("teamModel")} defaultsHint={t("teamModelHint")}
+              config={profile.agentConfig} onChange={agentConfig => update({ agentConfig })} />
             <ActionBar
               leading={team && <Button theme={theme} danger quiet label={t("teamArchive")} onPress={() => ask("archive")} />}
             >
-              <Button theme={theme} label={t("cancel")} onPress={back} />
+              {cancel}
               <Button
                 theme={theme}
                 primary
@@ -576,32 +492,12 @@ export function TeamEditor({
 }
 
 type RowProps = PluginTimelineItemProps<z.infer<typeof teamRow>> & { navigate: (id: string) => void };
-function Review({
-  theme,
-  title,
-  status,
-  children,
-  actions,
-}: {
-  theme: Theme;
-  title: string;
-  status: string;
-  children: ReactNode;
-  actions?: ReactNode;
+function Review({ theme, title, status, children, actions }: {
+  theme: Theme; title: string; status: string; children: ReactNode; actions?: ReactNode;
 }) {
   return (
-    <FormCard
-      theme={theme}
-      title={title}
-      icon="Users"
-      headingAction={
-        <View style={{ marginLeft: "auto" }}>
-          <ModalText theme={theme} muted size="caption">
-            {status}
-          </ModalText>
-        </View>
-      }
-    >
+    <FormCard theme={theme} title={title} icon="Users"
+      headingAction={<View style={{ marginLeft: "auto" }}><Muted theme={theme}>{status}</Muted></View>}>
       {children}
       {actions && <ActionBar>{actions}</ActionBar>}
     </FormCard>
@@ -616,9 +512,9 @@ function Profile({ theme, profile, bots }: { theme: Theme; profile: TeamProfile;
         <ModalText theme={theme} strong>
           {profile.name}
         </ModalText>
-        <ModalText theme={theme} muted size="caption">
+        <Muted theme={theme}>
           {t("teamLocal", { count: profile.members.length })}
-        </ModalText>
+        </Muted>
       </View>
     </View>
   );
@@ -664,17 +560,8 @@ function DraftCard({ theme, host, agentId, item, navigate, bots }: RowProps & { 
     />
   );
   const created = status === "created";
-  const label = created
-    ? "teamCreated"
-    : status === "later"
-      ? "teamDeferred"
-      : status === "discarded"
-        ? "teamDiscarded"
-        : invalid || tooFew || missing.length
-          ? "teamMatch"
-          : version > 1
-            ? "teamRevised"
-            : "teamReview";
+  const label = created ? "teamCreated" : status === "later" ? "teamDeferred" : status === "discarded" ? "teamDiscarded"
+    : invalid || tooFew || missing.length ? "teamMatch" : version > 1 ? "teamRevised" : "teamReview";
   return (
     <>
       <Review
@@ -684,10 +571,9 @@ function DraftCard({ theme, host, agentId, item, navigate, bots }: RowProps & { 
         actions={
           created ? (
             <Button theme={theme} primary label={t("teamOpen")} onPress={() => open(draft.teamId!)} />
-          ) : status === "discarded" ? (
-            <Button theme={theme} label={t("teamRestart")} onPress={() => edit(true)} />
-          ) : status === "later" ? (
-            <Button theme={theme} primary label={t("teamContinue")} onPress={() => edit(true)} />
+          ) : status === "discarded" || status === "later" ? (
+            <Button theme={theme} primary={status === "later"} label={t(status === "later" ? "teamContinue" : "teamRestart")}
+              onPress={() => edit(true)} />
           ) : missing.length ? (
             <>
               {more}
@@ -709,21 +595,17 @@ function DraftCard({ theme, host, agentId, item, navigate, bots }: RowProps & { 
         }
       >
         {status === "pending" && version > 1 && draft.changes.length > 0 && (
-          <ModalText theme={theme} muted size="caption">
+          <Muted theme={theme}>
             {t("teamChanged")} ·{" "}
-            {draft.changes
-              .map((key) =>
-                key === "name"
-                  ? t("teamName")
-                  : key === "instructions"
-                    ? t("teamInstructions")
-                    : key === "members"
-                      ? t("teamMembers")
-                      : key === "agentConfig" ? t("agentModelConfig") : null,
-              )
-              .filter(Boolean)
-              .join(" / ")}
-          </ModalText>
+            {draft.changes.map(key => {
+              switch (key) {
+                case "name": return t("teamName");
+                case "instructions": return t("teamInstructions");
+                case "members": return t("teamMembers");
+                case "agentConfig": return t("agentModelConfig");
+              }
+            }).filter(Boolean).join(" / ")}
+          </Muted>
         )}
         {status === "pending" && (invalid || tooFew) && (
           <ModalText theme={theme} color={theme.colors.statusWarning}>
@@ -753,9 +635,9 @@ function DraftCard({ theme, host, agentId, item, navigate, bots }: RowProps & { 
             )}
             {!created && (
               <>
-                <ModalText theme={theme} muted size="caption">
+                <Muted theme={theme}>
                   {t("teamInstructions")}
-                </ModalText>
+                </Muted>
                 <ModalText theme={theme}>{instructions}</ModalText>
                 {draft.agentConfig && <ModalText theme={theme}>
                   {t("agentModelConfig")} · {agentConfigSummary(draft.agentConfig, t("hostDefault"))}
@@ -823,17 +705,9 @@ function DraftCard({ theme, host, agentId, item, navigate, bots }: RowProps & { 
     </>
   );
 }
-function TeamMessage({
-  post,
-  quote,
-  theme,
-  bots,
-  open,
-}: {
+function TeamMessage({ post, quote, theme, bots, open }: TeamView & {
   post: Post | (Pick<Post, "id" | "at" | "author"> & { status: "teamWorking" | "teamStopped" | "teamComplete" | "teamReview" });
   quote?: Post;
-  theme: Theme;
-  bots: Bot[];
   open?: () => void;
 }) {
   const { t, locale } = useTranslation(messages);
@@ -879,7 +753,7 @@ function TeamMessage({
           onBlur={() => focus(false)}
           style={{ ...row, gap: narrow ? 6 : 9, flexShrink: 1, minHeight: target }}
         >
-          <Portrait bot={post.author} size={30} />
+          <Portrait bot={bots.find((bot) => bot.id === post.author.id) ?? post.author} size={30} />
           <View style={{ flexShrink: 1 }}>
             <ModalText
               theme={theme}
@@ -897,9 +771,9 @@ function TeamMessage({
             <ModalText theme={theme} size="caption">{t("teamDetails")}</ModalText>
           </Tooltip>
         )}
-        <ModalText theme={theme} muted size="caption">
+        <Muted theme={theme}>
           {new Date(post.at).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })}
-        </ModalText>
+        </Muted>
       </View>
       <View style={{ width: narrow ? "100%" : quote ? "88%" : "82%", paddingLeft: narrow ? 36 : 39, paddingRight: narrow ? 6 : 0 }}>
         <View
@@ -1015,6 +889,7 @@ function TeamActions({ theme, session, team, bots, open, hostId, latest }: Props
     { run, error, pending, offline } = useTeams(hostId);
   const { tasks: work, main, children, approvals } = session;
   const issues = work.filter((x) => !["working", "complete", "stopped"].includes(x.state));
+  const available = issues.length ? team.members.filter(id => bots.some(b => b.id === id && !b.archivedAt)) : [];
   return (
     <View style={{ gap: 10 }}>
       {!team.archivedAt && work.filter(task => task.state === "stopped").map(task => (
@@ -1063,30 +938,19 @@ function TeamActions({ theme, session, team, bots, open, hostId, latest }: Props
       )}
       {issues.map((task) => {
         const lost = task.state === "lost";
-        const alternatives = team.members.filter(
-          (id) => id !== task.owner && bots.some((b) => b.id === id && !b.archivedAt),
-        );
+        const canRetry = available.includes(task.owner);
+        const alternatives = task.state === "uncertain" ? [] : available.filter(id => id !== task.owner);
         const retry = (target?: string) =>
           run({ op: lost ? "rebuild" : "retry", id: task.id, main, target, version: task.revision });
-        const canRetry = team.members.includes(task.owner) && bots.some((b) => b.id === task.owner && !b.archivedAt);
         const transferLabel = (id: string) => t("teamTransfer", { name: bots.find((b) => b.id === id)!.name });
-        const transfer = !canRetry && task.state !== "uncertain" ? alternatives[0] : undefined;
-        const options = task.state === "uncertain" ? [] : alternatives.filter((id) => id !== transfer);
+        const transfer = canRetry ? undefined : alternatives[0];
+        const options = transfer === undefined ? alternatives : alternatives.filter(id => id !== transfer);
         return (
           <Review
             key={task.id}
             theme={theme}
-            title={t(
-              lost
-                ? "teamLost"
-                : task.state === "decision"
-                  ? "teamDecision"
-                  : task.state === "limit"
-                    ? "teamLimit"
-                    : task.state === "uncertain"
-                      ? "teamUnknown"
-                      : "teamFailed",
-            )}
+            title={t(lost ? "teamLost" : task.state === "decision" ? "teamDecision"
+              : task.state === "limit" ? "teamLimit" : task.state === "uncertain" ? "teamUnknown" : "teamFailed")}
             status={t("teamReview")}
             actions={
               <>
@@ -1116,13 +980,8 @@ function TeamActions({ theme, session, team, bots, open, hostId, latest }: Props
               {bots.find((b) => b.id === task.owner)?.name} · {task.task}
             </ModalText>
             <ModalText theme={theme} muted>
-              {lost
-                ? t("teamRebuildHint")
-                : task.reason === "teamUnfinished"
-                  ? t("teamUnfinished")
-                  : task.reason === "teamInvalid"
-                    ? t("teamInvalid")
-                    : task.reason}
+              {lost ? t("teamRebuildHint") : task.reason === "teamUnfinished" || task.reason === "teamInvalid"
+                ? t(task.reason) : task.reason}
             </ModalText>
           </Review>
         );
@@ -1136,13 +995,7 @@ function TeamActions({ theme, session, team, bots, open, hostId, latest }: Props
   );
 }
 export function TeamRow(props: RowProps & { intro(team: Team): ReactNode }) {
-  const {
-    agentId: main,
-    theme,
-    host,
-    item: { data },
-    navigate,
-  } = props;
+  const { agentId: main, theme, host, item: { data }, navigate } = props;
   const invoke = useRpc(teamRpc),
     { t } = useTranslation(messages);
   const assistant = useAssistantData(),

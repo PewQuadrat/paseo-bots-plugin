@@ -66,7 +66,7 @@ test("the catalog lists current apps without probing provider prerequisites", as
   const connect = createConnect(root, lifetime.signal, { "remote-mcp": adapter, composio: adapter, "lark-cli": adapter, "apple-apps": adapter, obsidian: adapter });
 
   assert.deepEqual(await connect.list(), {
-    composio: { kind: "connect" }, "feishu-docs": { kind: "connect" }, "apple-apps": { kind: "connect" }, obsidian: { kind: "connect" },
+    minutes: { kind: "connect" }, composio: { kind: "connect" }, "feishu-docs": { kind: "connect" }, "apple-apps": { kind: "connect" }, obsidian: { kind: "connect" },
   });
   assert.deepEqual(checks, []);
 
@@ -80,4 +80,32 @@ test("the catalog lists current apps without probing provider prerequisites", as
   assert.equal((await connect.recheck("feishu-docs")).kind, "connect");
   assert.equal((await connect.state("feishu-docs")).kind, "connect");
   assert.deepEqual(checks, ["Feishu Docs", "Feishu Docs"]);
+});
+
+test("Minutes defaults to English and remembers explicit language choices across restarts", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "connect-minutes-language-"));
+  const lifetime = new AbortController();
+  t.after(async () => { lifetime.abort(); await rm(root, { recursive: true, force: true }); });
+  const adapter = {
+    inspect: async () => "ready",
+    authorize: async (_app, { commit }) => commit({ kind: "minutes", account: "minutes 0.43.1" }),
+  };
+  const providers = { minutes: adapter };
+  const connect = createConnect(root, lifetime.signal, providers);
+  assert.equal((await connect.state("minutes")).kind, "connect");
+  await connect.begin("minutes", "en");
+  let connected;
+  for (let attempt = 0; attempt < 20; attempt++) {
+    connected = await connect.state("minutes");
+    if (connected.kind === "connected") break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(connected.kind, "connected");
+  assert.deepEqual(connected.minutesLanguage, { recognition: "en", output: "english" });
+  const saved = await connect.updateMinutesLanguage({ recognition: "zh", output: "traditional" });
+  assert.equal(saved.revision, connected.revision);
+  const restarted = createConnect(root, lifetime.signal, providers);
+  assert.deepEqual((await restarted.state("minutes")).minutesLanguage, { recognition: "zh", output: "traditional" });
+  await restarted.updateMinutesLanguage({ recognition: "auto", output: "original" });
+  assert.deepEqual((await connect.state("minutes")).minutesLanguage, { recognition: "auto", output: "original" });
 });

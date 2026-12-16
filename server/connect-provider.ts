@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { defaultMinutesLanguage, minutesLanguage } from "../shared/minutes-language.ts";
 import type { ConnectedApp, ConnectDefinition, ConnectLocale, feishuScopePolicyMessage } from "../shared/connect.ts";
 import { obsidianKey } from "../shared/obsidian.ts";
 
@@ -11,13 +12,14 @@ const oauthCredential = z.object({
 const larkCredential = z.object({ kind: z.literal("lark"), account: z.string(), userId: z.string().min(1).optional(),
   identity: z.enum(["user", "bot"]).default("user") });
 const appleCredential = z.object({ kind: z.literal("apple-apps"), account: z.string() });
+const minutesCredential = z.object({ kind: z.literal("minutes"), account: z.string(), language: minutesLanguage.default(defaultMinutesLanguage) });
 const obsidianCredential = z.object({ kind: z.literal("obsidian"), account: z.string(), key: obsidianKey });
 export const composioCredential = z.object({
   kind: z.literal("composio"), account: z.email(), userKey: z.string().min(1),
   orgId: z.string().min(1), projectId: z.string().min(1), userId: z.string().min(1),
   dashboardSpace: z.string().regex(/^[a-zA-Z0-9_-]+$/), mcpUrl: z.url(),
 });
-export const connectCredential = z.discriminatedUnion("kind", [oauthCredential, larkCredential, appleCredential, obsidianCredential, composioCredential]);
+export const connectCredential = z.discriminatedUnion("kind", [oauthCredential, larkCredential, appleCredential, obsidianCredential, composioCredential, minutesCredential]);
 export type ConnectCredential = z.infer<typeof connectCredential>;
 
 export const discoveredTool = z.object({

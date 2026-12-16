@@ -1,3 +1,4 @@
+import { staticLayers } from "../shared/avatar";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { AvatarPack, BotAvatarElement } from "@bot-avatar/core";
 import type { Bot } from "../shared/bots";
@@ -12,9 +13,11 @@ type Props = {
   hovered: boolean;
   reduceMotion?: boolean;
   fallback: ReactNode;
+  custom?: { pack: AvatarPack; revision: string };
+  onPreview?(success: boolean): void;
 };
 
-function makePack(portrait: Bot["portrait"], color: string, eyeColor: string, size: number): AvatarPack {
+export function makePack(portrait: Bot["portrait"], color: string, eyeColor: string, size: number): AvatarPack {
   const { body, left, right, top, height } = portraitLayout(portrait, size);
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 256;
@@ -105,19 +108,24 @@ function animate(avatar: BotAvatarElement, activity: PortraitActivity | undefine
   };
 }
 
-export function WebPortrait({ bot: { portrait, color }, eyeColor, size, activity, reduceMotion, hovered, fallback }: Props) {
+export function WebPortrait({ bot: { portrait, color }, eyeColor, size, activity, reduceMotion, hovered, fallback, custom, onPreview }: Props) {
+  const preview = useRef(onPreview);
+  preview.current = onPreview;
+  const pack = custom?.pack;
+  const revision = custom?.revision;
   const slot = useRef<HTMLDivElement>(null);
   const [ready, setReady] = useState(false);
   useEffect(() => {
     const container = slot.current;
     if (!container) return;
-    const id = "paseo-bots-" + portrait + "-" + color.slice(1) + "-" + size;
+    const id = revision ? "paseo-bots-custom-" + revision : "paseo-bots-" + portrait + "-" + color.slice(1) + "-" + size;
     let disposed = false;
     let avatar: BotAvatarElement | undefined;
     let timeout: number | undefined;
     void import("@bot-avatar/core").then(() => {
-      if (disposed || !window.BotAvatar || !window.customElements?.get("bot-avatar")) return;
-      if (!window.BotAvatar.rigs[id]) window.BotAvatar.define(id, makePack(portrait, color, eyeColor, size));
+      if (disposed) return;
+      if (!window.BotAvatar || !window.customElements?.get("bot-avatar")) return preview.current?.(false);
+      if (!window.BotAvatar.rigs[id]) window.BotAvatar.define(id, pack ?? makePack(portrait, color, eyeColor, size));
       avatar = document.createElement("bot-avatar");
       avatar.setAttribute("rig", id);
       avatar.setAttribute("track", "page");
@@ -127,22 +135,31 @@ export function WebPortrait({ bot: { portrait, color }, eyeColor, size, activity
         if (disposed) return;
         window.clearTimeout(timeout);
         setReady(true);
+        preview.current?.(true);
       }, { once: true });
       container.append(avatar);
       timeout = window.setTimeout(() => {
         if (!avatar?.isConnected) return;
         // Core displays the pack's flat layer as a background when WebGL cannot start.
-        if (avatar.style.backgroundImage) setReady(true);
-        else avatar.remove();
+        preview.current?.(Boolean(avatar.style.backgroundImage));
+        if (avatar.style.backgroundImage) {
+          if (pack && !pack.layers.flat) {
+            avatar.style.backgroundImage = staticLayers(pack.layers).reverse().map((url) => 'url("' + url + '")').join(",");
+          }
+          setReady(true);
+        } else avatar.remove();
       }, 3000);
-    }).catch(() => avatar?.remove());
+    }).catch(() => {
+      avatar?.remove();
+      if (!disposed) preview.current?.(false);
+    });
     return () => {
       disposed = true;
       window.clearTimeout(timeout);
       avatar?.remove();
       window.BotAvatar?.undefine(id);
     };
-  }, [portrait, color, eyeColor, size]);
+  }, [portrait, color, eyeColor, size, pack, revision]);
   useEffect(() => {
     const avatar = slot.current?.querySelector("bot-avatar");
     if (ready && avatar && !avatar.style.backgroundImage) return animate(avatar, activity, Boolean(reduceMotion));

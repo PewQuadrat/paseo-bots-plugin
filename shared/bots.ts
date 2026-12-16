@@ -1,3 +1,4 @@
+import { avatarChange, avatarRef } from "./avatar.ts";
 import { agentProfileRef } from "./agent-selection.ts";
 import { HOST_MAIL_SCOPE, mailChange, mailDraftChange, mailDraftResponse, mailResponse, mailStatus } from "./mail.ts";
 import { mcpSettingsChange, mcpSettingsEntry, mcpReview, mcpStatus } from "./private-mcp.ts";
@@ -83,6 +84,7 @@ const memory = z.object({
   history: z.array(memoryHistoryItem),
 });
 const bot = profileResult.extend({
+  avatar: avatarRef.optional(),
   name: storedName, role: storedRole, memoryEnabled: z.boolean().default(true), id: botId, primary: z.boolean(), agentId: id.nullable(),
   unread: z.object({ id, failed: z.boolean(), permission: z.literal(true).optional(), agentId: id.optional() }).optional(),
   running: z.boolean().optional(),
@@ -271,8 +273,9 @@ export const assistantRpc = defineRpc({
   input: z.discriminatedUnion("op", [
     z.object({ op: z.literal("agent-options"), id: botId.optional(), hostId: id.optional(), config: manualBotAgent.optional(), modeProvider: id.optional() }),
     z.object({ op: z.literal("list"), local: z.boolean().optional(), knownHostIds: z.array(id).optional() }),
-    z.object({ op: z.literal("create"), profile, hostId: id.optional() }),
-    z.object({ op: z.literal("update"), id: botId, profile: profile.partial({ name: true }), hostId: id.optional() }),
+    z.object({ op: z.literal("avatar"), id: botId, hostId: id.optional(), revision: z.uuid() }),
+    z.object({ op: z.literal("create"), avatar: avatarChange.optional(), profile, hostId: id.optional() }),
+    z.object({ op: z.literal("update"), id: botId, avatar: avatarChange.optional(), profile: profile.partial({ name: true }), hostId: id.optional() }),
     z.object({ op: z.literal("get"), id: botId, hostId: id.optional() }),
     z.object({ op: z.literal("delete"), id: botId, hostId: id.optional() }),
     z.object({ op: z.literal("archive"), id: botId, hostId: id.optional() }),
@@ -292,7 +295,7 @@ export const assistantRpc = defineRpc({
       z.object({ action: z.literal("event_connection"), id: z.uuid() })]), hostId: id.optional() }),
   ]),
   output: z.object({
-    agentOptions: agentOptions.optional(), bots: z.array(bot).optional(), bot: bot.optional(), agent: agentRef.optional(), memories: z.array(memory).optional(),
+    avatarJson: z.string().optional(), agentOptions: agentOptions.optional(), bots: z.array(bot).optional(), bot: bot.optional(), agent: agentRef.optional(), memories: z.array(memory).optional(),
     memoryEnabled: z.boolean().optional(),
     skills: z.array(skill).optional(), tasks: z.array(task).optional(), error: z.string().optional(),
     mcpServers: z.array(mcpSettingsEntry).optional(), mcpStatus: mcpStatus.optional(),

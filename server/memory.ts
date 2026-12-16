@@ -80,10 +80,11 @@ function allocateUri(category: MemoryCategory, l0: string, entries: Memory[], pr
 }
 
 export function tokenize(text: string): string[] {
-  const normalized = text.toLowerCase();
-  const tokens: string[] = [];
-  const latin = normalized.match(/[a-z0-9_]+/g) ?? [];
-  for (const word of latin) tokens.push(word);
+  return splitTokens(text.toLowerCase());
+}
+
+function splitTokens(normalized: string) {
+  const tokens: string[] = normalized.match(/[a-z0-9_]+/g) ?? [];
   const cjkRuns = normalized.match(/[\u4e00-\u9fff]+/g) ?? [];
   for (const run of cjkRuns) {
     if (run.length === 1) {
@@ -96,7 +97,7 @@ export function tokenize(text: string): string[] {
 }
 
 function uniqueTokens(text: string) {
-  return [...new Set(tokenize(text))];
+  return new Set(tokenize(text));
 }
 
 function isExpired(entry: Memory, nowMs = Date.now()) {
@@ -113,13 +114,11 @@ function appendHistory(history: MemoryHistoryItem[], item: MemoryHistoryItem) {
   return [...history, item].slice(-MAX_HISTORY);
 }
 
-function jaccard(a: string[], b: string[]) {
-  if (!a.length || !b.length) return 0;
-  const setA = new Set(a);
-  const setB = new Set(b);
+function jaccard(a: Set<string>, b: Set<string>) {
+  if (!a.size || !b.size) return 0;
   let shared = 0;
-  for (const token of setA) if (setB.has(token)) shared++;
-  return shared / (setA.size + setB.size - shared);
+  for (const token of a) if (b.has(token)) shared++;
+  return shared / (a.size + b.size - shared);
 }
 
 function fitLines(lines: string[], budget: number) {
@@ -263,8 +262,10 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader) {
     return rebuilt;
   }
 
-  function resolveTarget(entries: Memory[], target: string) {
-    return entries.find((item) => item.id === target || item.uri === target);
+  function targetIndex(entries: Memory[], target: string) {
+    const index = entries.findIndex(item => item.id === target || item.uri === target);
+    if (index < 0) throw new Error("MEMORY_NOT_FOUND");
+    return index;
   }
 
   function scoreSearch(entries: Memory[], cache: MemoryCache, { query, category, minImportance, tags }: z.infer<typeof memSearchInput>) {
@@ -277,9 +278,16 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader) {
     });
     if (!active.length) return [];
 
-    const queryTokens = uniqueTokens(query);
     const queryLower = query.trim().toLowerCase();
-    const totalDocs = Math.max(1, active.length);
+    const tokens = [...uniqueTokens(query)];
+    const weights: number[] = [];
+    let maxPossible = 0;
+    for (const token of tokens) {
+      const df = Math.max(1, cache.inverted[token]?.length ?? 1);
+      const idf = Math.log(1 + active.length / df) + 1;
+      maxPossible += 1.5 * idf;
+      weights.push(idf);
+    }
     const nowMs = Date.now();
 
     const scored = active.map((entry) => {
@@ -287,23 +295,17 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader) {
       const l1Lower = entry.l1.toLowerCase();
       const l2Lower = entry.l2.toLowerCase();
       const labels = [...entry.tags, ...entry.entities].map((item) => item.toLowerCase());
-      const l0Tokens = new Set(tokenize(l0Lower));
-      const l1Tokens = new Set(tokenize(l1Lower));
-      const l2Tokens = new Set(tokenize(l2Lower));
-      const tagTokens = new Set(tokenize(labels.join(" ")));
+      const l0Tokens = new Set(splitTokens(l0Lower));
+      const l1Tokens = new Set(splitTokens(l1Lower));
+      const l2Tokens = new Set(splitTokens(l2Lower));
+      const tagTokens = new Set(splitTokens(labels.join(" ")));
 
       let weightedMatches = 0;
-      let maxPossible = 0;
       let tagHits = 0;
-      for (const token of queryTokens) {
-        const df = Math.max(1, cache.inverted[token]?.length ?? 1);
-        const idf = Math.log(1 + totalDocs / df) + 1;
-        maxPossible += 1.5 * idf;
-        let fieldBest = 0;
-        if (l0Tokens.has(token)) fieldBest = Math.max(fieldBest, 1.5);
-        if (l1Tokens.has(token)) fieldBest = Math.max(fieldBest, 1.2);
-        if (l2Tokens.has(token)) fieldBest = Math.max(fieldBest, 0.8);
-        weightedMatches += fieldBest * idf;
+      for (let i = 0; i < tokens.length; i++) {
+        const token = tokens[i];
+        const fieldBest = l0Tokens.has(token) ? 1.5 : l1Tokens.has(token) ? 1.2 : l2Tokens.has(token) ? 0.8 : 0;
+        weightedMatches += fieldBest * weights[i];
         if (tagTokens.has(token)) tagHits++;
       }
 
@@ -315,19 +317,18 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader) {
       }
 
       const exactTagMatch = labels.some((label) => queryLower.includes(label) || label.includes(queryLower));
-      const tagEntityMatch = queryTokens.length
-        ? Math.min(1, tagHits / queryTokens.length + (exactTagMatch ? 0.5 : 0))
+      const tagEntityMatch = weights.length
+        ? Math.min(1, tagHits / weights.length + (exactTagMatch ? 0.5 : 0))
         : (exactTagMatch ? 1 : 0);
 
+      if (textRelevance + tagEntityMatch <= 0) return null;
       const ageDays = Math.max(0, (nowMs - Date.parse(entry.updatedAt || entry.createdAt)) / 86_400_000);
       const recencyDecay = 1 / (1 + ageDays / 30);
-      const relevanceSignal = textRelevance + tagEntityMatch;
-      if (relevanceSignal <= 0) return null;
 
       const score = 0.50 * textRelevance + 0.25 * tagEntityMatch + 0.15 * (entry.importance / 5) + 0.10 * recencyDecay
         + (entry.pinned ? 0.03 : 0);
       return { entry, score: Number(score.toFixed(4)) };
-    }).filter((item): item is { entry: Memory; score: number } => item !== null);
+    }).filter(item => item !== null);
 
     scored.sort((a, b) => b.score - a.score || b.entry.importance - a.entry.importance);
     return scored;
@@ -418,7 +419,7 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader) {
       let selected: Memory[];
       if (input.targets?.length) {
         selected = input.targets
-          .map((target) => resolveTarget(active, target))
+          .map((target) => active.find(item => item.id === target || item.uri === target))
           .filter((item): item is Memory => Boolean(item));
       } else if (input.category) {
         selected = sortActive(active.filter((item) => item.category === input.category));
@@ -435,18 +436,12 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader) {
 
     read: (botId: string, input: z.infer<typeof memReadInput>) => queueFor(botId)(async () => {
       const entries = await readEntries(botId);
-      const index = entries.findIndex((item) => item.id === input.target || item.uri === input.target);
-      if (index === -1) throw new Error("MEMORY_NOT_FOUND");
-      const now = new Date().toISOString();
-      const updated: Memory = {
-        ...entries[index],
-        lastAccessedAt: now,
-        accessCount: entries[index].accessCount + 1,
-      };
-      entries[index] = updated;
+      const index = targetIndex(entries, input.target);
+      const entry = entries[index];
+      entry.lastAccessedAt = new Date().toISOString();
+      entry.accessCount++;
       await writeJson(memoriesFile(botId), entries, { indent: 2 });
-      const { history, ...rest } = updated;
-      return { entry: input.includeHistory ? updated : { ...rest, history: [] as MemoryHistoryItem[] } };
+      return { entry: input.includeHistory ? entry : { ...entry, history: [] } };
     }),
 
     upsert: (botId: string, input: z.infer<typeof memUpsertInput>, by: MemoryAuthor = "user"): Promise<UpsertResult> => queueFor(botId)(async () => {
@@ -473,28 +468,16 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader) {
         const queryTokens = uniqueTokens([l0, l1, ...(input.tags ?? []), ...(input.entities ?? [])].join(" "));
         const candidates = entries
           .filter((item) => isActive(item))
-          .map((item) => {
-            const exactUri = Boolean(input.uri && item.uri === input.uri);
-            const itemTokens = uniqueTokens([item.l0, item.l1, ...item.tags, ...item.entities].join(" "));
-            const sim = exactUri ? 1 : jaccard(queryTokens, itemTokens);
-            return { item, sim };
-          })
-          .filter(({ item, sim }) => (item.category === input.category && sim >= 0.35) || sim >= 0.55)
-          .sort((a, b) => b.sim - a.sim)
+          .map(({ id, uri, category, revision, l0, l1, tags, entities }) => ({
+            id, uri, category, revision, l0, l1,
+            similarity: input.uri && uri === input.uri ? 1 : jaccard(queryTokens, uniqueTokens([l0, l1, ...tags, ...entities].join(" "))),
+          }))
+          .filter(c => c.similarity >= (c.category === input.category ? 0.35 : 0.55))
+          .sort((a, b) => b.similarity - a.similarity)
           .slice(0, 3);
         if (candidates.length) {
-          return {
-            status: "conflict_candidates",
-            candidates: candidates.map(({ item, sim }) => ({
-              id: item.id,
-              uri: item.uri,
-              category: item.category,
-              revision: item.revision,
-              l0: item.l0,
-              l1: item.l1,
-              similarity: Number(sim.toFixed(3)),
-            })),
-          };
+          for (const item of candidates) item.similarity = Number(item.similarity.toFixed(3));
+          return { status: "conflict_candidates", candidates };
         }
       }
 
@@ -540,8 +523,7 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader) {
     forget: (botId: string, input: z.infer<typeof memForgetInput>, by: MemoryAuthor = "user") =>
       queueFor(botId)(async () => {
         const entries = await readEntries(botId);
-        const index = entries.findIndex((item) => item.id === input.target || item.uri === input.target);
-        if (index === -1) throw new Error("MEMORY_NOT_FOUND");
+        const index = targetIndex(entries, input.target);
         checkRevision(entries[index], input.revision);
         if (input.permanent) {
           entries.splice(index, 1);

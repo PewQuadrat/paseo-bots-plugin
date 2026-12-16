@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { z } from "zod";
+import type { MinutesLanguage } from "../shared/minutes-language.ts";
 import { connectApp, connectSettingsApps, connectApps, type ConnectApp, type ConnectLocale, type ConnectState } from "../shared/connect.ts";
 import { composioManageUrl } from "./connect-composio.ts";
 import { readJson, writeJson } from "./json-file.ts";
@@ -30,6 +31,7 @@ export function createConnect(root: string, lifetime: AbortSignal, providers: Re
     const providerMessage = readPolicyMessages.get(id);
     return { kind: "connected", revision: record.revision, account,
       ...(record.credential.kind === "composio" && { manageUrl: composioManageUrl(record.credential.dashboardSpace) }),
+      ...(record.credential.kind === "minutes" && { minutesLanguage: record.credential.language }),
       ...(record.credential.kind === "lark" && { identity: record.credential.identity }),
       ...(providerMessage && { providerMessage }) };
   }
@@ -236,6 +238,15 @@ export function createConnect(root: string, lifetime: AbortSignal, providers: Re
   }
   return {
     state, cancel, begin, disconnect, configureObsidian, useObsidian, useRevision,
+    updateMinutesLanguage(language: MinutesLanguage) {
+      return queue("minutes")(async () => {
+        const { file } = resolve("minutes");
+        const record = await saved(file);
+        if (record?.credential.kind !== "minutes") throw new Error("CONNECT_UNAVAILABLE");
+        await writeJson(file, { ...record, credential: { ...record.credential, language } }, { flush: true, signal: lifetime });
+        return state("minutes");
+      });
+    },
     recheck(id: ConnectApp) {
       return queue(id)(async () => {
         const { provider } = resolve(id);

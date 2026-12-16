@@ -449,3 +449,35 @@ test("only active deliveries signal a handoff or a summary when there are no unr
   d.wakes[0].state = "done";
   assert.equal(historyOffset(d, "main"), undefined);
 });
+
+test("batch summaries wait for open questions and survive other batches being retried", () => {
+  const d = discussion("team", "main");
+  const [first, second] = dispatch(d, members.slice(0, 2).map(({ id }) => ({ member: id, task: id })), members);
+  const [third] = dispatch(d, [{ member: "c", task: "Check" }], members);
+  first.state = second.state = "complete";
+  third.state = "failed";
+  d.questions.q = second.id;
+  decide(d);
+  assert.deepEqual(d.wakes[0].keys, [`2:${third.id}:failed:0`]);
+  delete d.questions.q;
+  decide(d);
+  assert.deepEqual(d.wakes[0].keys, [`2:${third.id}:failed:0`, "1:summary"]);
+  third.state = "working";
+  decide(d);
+  assert.deepEqual(d.wakes[0].keys, ["1:summary"]);
+  d.wakes[0].state = "done";
+  third.state = "complete";
+  decide(d);
+  assert.deepEqual(d.wakes.map(w => w.keys), [["1:summary"], ["2:summary"]]);
+});
+
+test("a repeated question is delivered once per target and a comment once per turn", () => {
+  const { d, send } = setup();
+  const ask = target => send("a", "ask", { target });
+  const question = ask("b");
+  assert.equal(ask("b").id, question.id);
+  assert.notEqual(ask("c").id, question.id);
+  assert.equal(send("a", "comment").id, send("a", "comment").id);
+  assert.equal(d.posts.length, 3);
+  assert.equal(d.queue.filter(q => q.question).length, 2);
+});
