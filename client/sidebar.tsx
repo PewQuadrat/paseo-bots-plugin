@@ -155,7 +155,8 @@ function BotPortrait({ faces, bot, hostId, theme, t, backdrop, pendingReview, ho
   const reading = usePortraitProgress(!reduceMotion && badge === "running", 3600, true);
   const greeting = usePortraitProgress(!reduceMotion && hovered, 400, false);
   return <View>
-    {faces ? <TeamAvatar faces={faces} /> : <Portrait bot={bot} size={30} reading={reading} greeting={greeting} />}
+    {faces ? <TeamAvatar faces={faces} /> : <Portrait bot={bot} size={30} reading={reading} greeting={greeting}
+      activity={badge === "permission" ? "pending" : badge} reduceMotion={reduceMotion} />}
     {badge && <View testID={"paseo-bot-status-" + badge} accessible
       accessibilityLabel={t(labels[badge])}
       accessibilityRole={badge === "running" ? "progressbar" : undefined}

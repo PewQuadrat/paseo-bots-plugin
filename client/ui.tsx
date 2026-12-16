@@ -6,6 +6,8 @@ import type { Bot } from "../shared/bots";
 import { luminance, readableMuted } from "./colors";
 import type { AssistantData } from "./data";
 import { Alert } from "./rnr/alert";
+import { portraitLayout } from "./portrait-layout";
+import { WebPortrait, type PortraitActivity } from "./web-portrait";
 import { Avatar } from "./rnr/avatar";
 import { Button as RnrButton } from "./rnr/button";
 import { Card, CardContent, CardFooter, CardHeader } from "./rnr/card";
@@ -72,40 +74,24 @@ export function ModalState({ theme, text, icon, children, error }: {
 }
 
 
-type PortraitGeometry = {
-  body: { width: number; height: number; top: number; radius: number; bottomRadius?: number; rotation?: string };
-  eyes: { x: number; top: number; width: number; height: number; rightWidth?: number };
-};
-
-const portraitGeometry: Record<Bot["portrait"], PortraitGeometry> = {
-  bean: { body: { width: .82, height: .76, top: .12, radius: .39, rotation: "-9deg" },
-    eyes: { x: .42, top: .34, width: .085, height: .225 } },
-  square: { body: { width: .76, height: .76, top: .12, radius: .235, rotation: "6deg" },
-    eyes: { x: .54, top: .39, width: .13, height: .21 } },
-  cushion: { body: { width: .8, height: .78, top: .11, radius: .26 },
-    eyes: { x: .43, top: .32, width: .095, height: .22 } },
-  bun: { body: { width: .86, height: .69, top: .16, radius: .39, bottomRadius: .21 },
-    eyes: { x: .59, top: .39, width: .205, height: .09 } },
-  diamond: { body: { width: .62, height: .62, top: .19, radius: .185, rotation: "43deg" },
-    eyes: { x: .5, top: .47, width: .09, height: .15 } },
-  arch: { body: { width: .68, height: .77, top: .09, radius: .33, bottomRadius: .165 },
-    eyes: { x: .51, top: .47, width: .075, height: .19 } },
-  riverStone: { body: { width: .8, height: .73, top: .14, radius: .36, rotation: "-10deg" },
-    eyes: { x: .44, top: .31, width: .072, rightWidth: .13, height: .25 } },
-  pudding: { body: { width: .84, height: .71, top: .16, radius: .24, bottomRadius: .36 },
-    eyes: { x: .47, top: .46, width: .19, rightWidth: .23, height: .12 } },
-};
-
-export function Portrait({ bot, size = 36, reading, greeting }: {
+type PortraitProps = {
   bot: Pick<Bot, "portrait" | "color">; size?: number; reading?: Animated.Value; greeting?: Animated.Value;
-}) {
+  activity?: PortraitActivity; reduceMotion?: boolean;
+};
+
+export function Portrait(props: PortraitProps) {
+  const { bot, size = 36, activity, greeting, reduceMotion } = props;
+  const eyeColor = luminance(bot.color) > 0.18 ? "#15231D" : "#FFFAF3";
+  const fallback = <StaticPortrait {...props} eyeColor={eyeColor} />;
+  if (Platform.OS !== "web" || typeof document === "undefined") return fallback;
+  return <WebPortrait {...{ bot, size, activity, eyeColor, reduceMotion }} hovered={Boolean(greeting)}
+    key={bot.portrait + bot.color + size} fallback={fallback} />;
+}
+
+function StaticPortrait({ bot, size = 36, reading, greeting, eyeColor }: PortraitProps & { eyeColor: string }) {
   const { color, portrait } = bot;
-  const eyeColor = luminance(color) > 0.18 ? "#15231D" : "#FFFAF3";
-  const { body, eyes } = portraitGeometry[portrait];
-  const leftEye = Math.max(2, size * eyes.width);
-  const rightEye = Math.max(2, size * (eyes.rightWidth ?? eyes.width));
-  const eyeGap = size * .09;
-  const eyeStyle = { height: Math.max(2, size * eyes.height), borderRadius: 999, backgroundColor: eyeColor };
+  const { body, top, left, right, height, gap } = portraitLayout(portrait, size);
+  const eyeStyle = { height, borderRadius: 999, backgroundColor: eyeColor };
   const Layer = reading || greeting ? Animated.View : View;
   const gaze = [0, 5, 17, 22, 28, 33, 44, 49, 61, 66, 72, 77, 87, 92, 100];
   const nod = [0, 40, 75, 100];
@@ -125,14 +111,14 @@ export function Portrait({ bot, size = 36, reading, greeting }: {
           borderBottomLeftRadius: size * (body.bottomRadius ?? body.radius),
           borderBottomRightRadius: size * (body.bottomRadius ?? body.radius),
           backgroundColor: color, transform: body.rotation ? [{ rotate: body.rotation }] : undefined }} />
-        <Layer style={{ position: "absolute", top: size * eyes.top, left: size * eyes.x - (leftEye + eyeGap + rightEye) / 2,
-          flexDirection: "row", gap: eyeGap, transform: reading || greeting ? [
+        <Layer style={{ position: "absolute", top, left: left.x,
+          flexDirection: "row", gap, transform: reading || greeting ? [
             { translateX: reading?.interpolate({ inputRange: gaze, outputRange: [0, -2, -2, 0, 0, 1.5, 1.5, -2, -2, -.5, -.5, 1, 1, 0, 0] }) ?? 0 },
             { translateY: reading?.interpolate({ inputRange: [0, 5, 44, 49, 100], outputRange: [0, -1.75, -1.75, 0, 0] }) ?? 0 },
             { scaleY: greeting?.interpolate({ inputRange: [0, 20, 42, 52, 74, 100], outputRange: [1, 1, .2, .2, 1, 1] }) ?? 1 },
           ] : undefined }}>
-          <View style={{ ...eyeStyle, width: leftEye }} />
-          <View style={{ ...eyeStyle, width: rightEye }} />
+          <View style={{ ...eyeStyle, width: left.width }} />
+          <View style={{ ...eyeStyle, width: right.width }} />
         </Layer>
       </Avatar>
     </Layer>
