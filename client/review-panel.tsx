@@ -501,7 +501,7 @@ export function ReviewPanel({ draft, theme, t, error, changed, loading, disabled
     {loading && <View style={{ paddingHorizontal: 12 }}><ModalLoading theme={theme} label={t("loading")} /></View>}
     {draft && <ScrollView ref={body} testID="paseo-bots-review-body" nestedScrollEnabled keyboardShouldPersistTaps="handled"
       style={bodyStyle}
-      contentContainerStyle={{ padding: 16, gap: creation ? 8 : 16 }}>
+      contentContainerStyle={{ paddingHorizontal: cardWidth && cardWidth < 396 ? 12 : 16, paddingTop: 12, paddingBottom: 8, gap: creation ? 8 : 16 }}>
       {creation && <View ref={creationContent} collapsable={false} style={{ gap: 8 }}>
         {!created && <Disclosure theme={theme} icon="Settings2" title={t("reviewBotSettings")}
           summary={t(memoryEnabled ? "reviewMemoryEnabled" : "reviewMemoryDisabled")}

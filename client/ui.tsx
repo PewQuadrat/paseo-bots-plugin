@@ -1,11 +1,14 @@
+import { staticLayers } from "../shared/avatar";
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type Ref, type RefObject } from "react";
 import type { PluginHostProps } from "@getpaseo/plugin/client";
 import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
-import { AccessibilityInfo, ActivityIndicator, Animated, Easing, Platform, Pressable, View, useWindowDimensions, type LayoutChangeEvent, type ScrollView as NativeScrollView, type PressableStateCallbackType, type TextInput as NativeTextInput, type TextInputProps } from "react-native";
+import { Image, AccessibilityInfo, ActivityIndicator, Animated, Easing, Platform, Pressable, View, useWindowDimensions, type LayoutChangeEvent, type ScrollView as NativeScrollView, type PressableStateCallbackType, type TextInput as NativeTextInput, type TextInputProps } from "react-native";
 import type { Bot } from "../shared/bots";
 import { luminance, readableMuted } from "./colors";
-import type { AssistantData } from "./data";
+import { useAvatarPack, type AssistantData } from "./data";
 import { Alert } from "./rnr/alert";
+import { portraitLayout } from "./portrait-layout";
+import { WebPortrait, type PortraitActivity } from "./web-portrait";
 import { Avatar } from "./rnr/avatar";
 import { Button as RnrButton } from "./rnr/button";
 import { Card, CardContent, CardFooter, CardHeader } from "./rnr/card";
@@ -72,40 +75,48 @@ export function ModalState({ theme, text, icon, children, error }: {
 }
 
 
-type PortraitGeometry = {
-  body: { width: number; height: number; top: number; radius: number; bottomRadius?: number; rotation?: string };
-  eyes: { x: number; top: number; width: number; height: number; rightWidth?: number };
+type PortraitProps = {
+  bot: Pick<Bot, "portrait" | "color" | "avatar" | "hostId"> & { id?: string }; size?: number; reading?: Animated.Value; greeting?: Animated.Value;
+  activity?: PortraitActivity; reduceMotion?: boolean;
 };
 
-const portraitGeometry: Record<Bot["portrait"], PortraitGeometry> = {
-  bean: { body: { width: .82, height: .76, top: .12, radius: .39, rotation: "-9deg" },
-    eyes: { x: .42, top: .34, width: .085, height: .225 } },
-  square: { body: { width: .76, height: .76, top: .12, radius: .235, rotation: "6deg" },
-    eyes: { x: .54, top: .39, width: .13, height: .21 } },
-  cushion: { body: { width: .8, height: .78, top: .11, radius: .26 },
-    eyes: { x: .43, top: .32, width: .095, height: .22 } },
-  bun: { body: { width: .86, height: .69, top: .16, radius: .39, bottomRadius: .21 },
-    eyes: { x: .59, top: .39, width: .205, height: .09 } },
-  diamond: { body: { width: .62, height: .62, top: .19, radius: .185, rotation: "43deg" },
-    eyes: { x: .5, top: .47, width: .09, height: .15 } },
-  arch: { body: { width: .68, height: .77, top: .09, radius: .33, bottomRadius: .165 },
-    eyes: { x: .51, top: .47, width: .075, height: .19 } },
-  riverStone: { body: { width: .8, height: .73, top: .14, radius: .36, rotation: "-10deg" },
-    eyes: { x: .44, top: .31, width: .072, rightWidth: .13, height: .25 } },
-  pudding: { body: { width: .84, height: .71, top: .16, radius: .24, bottomRadius: .36 },
-    eyes: { x: .47, top: .46, width: .19, rightWidth: .23, height: .12 } },
-};
+type CustomPack = React.ComponentProps<typeof WebPortrait>["custom"];
 
-export function Portrait({ bot, size = 36, reading, greeting }: {
-  bot: Pick<Bot, "portrait" | "color">; size?: number; reading?: Animated.Value; greeting?: Animated.Value;
-}) {
+function SavedPortrait(props: PortraitProps) {
+  const { id, hostId, avatar } = props.bot;
+  const result = useAvatarPack(id, hostId, avatar?.revision);
+  return <RenderedPortrait {...props} custom={result.data && avatar && { pack: result.data, revision: avatar.revision }} />;
+}
+
+export function Portrait(props: PortraitProps & { custom?: CustomPack; onPreview?(success: boolean): void }) {
+  return props.bot.avatar && !props.custom ? <SavedPortrait {...props} /> : <RenderedPortrait {...props} />;
+}
+
+function NativePortrait({ custom, size, fallback }: { custom: NonNullable<CustomPack>; size: number; fallback: ReactNode }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return fallback;
+  return <View style={{ width: size, height: size }}>
+    {staticLayers(custom.pack.layers).map((uri, index) => <Image key={index} source={{ uri }}
+      style={{ position: "absolute", width: size, height: size }} resizeMode="contain" onError={() => setFailed(true)} />)}
+  </View>;
+}
+
+function RenderedPortrait(props: PortraitProps & { custom?: CustomPack; onPreview?(success: boolean): void }) {
+  const { bot, size = 36, activity, greeting, reduceMotion } = props;
+  const eyeColor = luminance(bot.color) > 0.18 ? "#15231D" : "#FFFAF3";
+  const fallback = <StaticPortrait {...props} eyeColor={eyeColor} />;
+  const { custom, onPreview } = props;
+  if (Platform.OS !== "web" || typeof document === "undefined") {
+    return custom ? <NativePortrait key={custom.revision} {...{ custom, size, fallback }} /> : fallback;
+  }
+  return <WebPortrait {...{ bot, size, activity, eyeColor, reduceMotion, custom, onPreview }} hovered={Boolean(greeting)}
+    key={bot.portrait + bot.color + size + (custom?.revision ?? "")} fallback={fallback} />;
+}
+
+function StaticPortrait({ bot, size = 36, reading, greeting, eyeColor }: PortraitProps & { eyeColor: string }) {
   const { color, portrait } = bot;
-  const eyeColor = luminance(color) > 0.18 ? "#15231D" : "#FFFAF3";
-  const { body, eyes } = portraitGeometry[portrait];
-  const leftEye = Math.max(2, size * eyes.width);
-  const rightEye = Math.max(2, size * (eyes.rightWidth ?? eyes.width));
-  const eyeGap = size * .09;
-  const eyeStyle = { height: Math.max(2, size * eyes.height), borderRadius: 999, backgroundColor: eyeColor };
+  const { body, top, left, right, height, gap } = portraitLayout(portrait, size);
+  const eyeStyle = { height, borderRadius: 999, backgroundColor: eyeColor };
   const Layer = reading || greeting ? Animated.View : View;
   const gaze = [0, 5, 17, 22, 28, 33, 44, 49, 61, 66, 72, 77, 87, 92, 100];
   const nod = [0, 40, 75, 100];
@@ -125,14 +136,14 @@ export function Portrait({ bot, size = 36, reading, greeting }: {
           borderBottomLeftRadius: size * (body.bottomRadius ?? body.radius),
           borderBottomRightRadius: size * (body.bottomRadius ?? body.radius),
           backgroundColor: color, transform: body.rotation ? [{ rotate: body.rotation }] : undefined }} />
-        <Layer style={{ position: "absolute", top: size * eyes.top, left: size * eyes.x - (leftEye + eyeGap + rightEye) / 2,
-          flexDirection: "row", gap: eyeGap, transform: reading || greeting ? [
+        <Layer style={{ position: "absolute", top, left: left.x,
+          flexDirection: "row", gap, transform: reading || greeting ? [
             { translateX: reading?.interpolate({ inputRange: gaze, outputRange: [0, -2, -2, 0, 0, 1.5, 1.5, -2, -2, -.5, -.5, 1, 1, 0, 0] }) ?? 0 },
             { translateY: reading?.interpolate({ inputRange: [0, 5, 44, 49, 100], outputRange: [0, -1.75, -1.75, 0, 0] }) ?? 0 },
             { scaleY: greeting?.interpolate({ inputRange: [0, 20, 42, 52, 74, 100], outputRange: [1, 1, .2, .2, 1, 1] }) ?? 1 },
           ] : undefined }}>
-          <View style={{ ...eyeStyle, width: leftEye }} />
-          <View style={{ ...eyeStyle, width: rightEye }} />
+          <View style={{ ...eyeStyle, width: left.width }} />
+          <View style={{ ...eyeStyle, width: right.width }} />
         </Layer>
       </Avatar>
     </Layer>
@@ -207,15 +218,15 @@ export function InfoLabel({ theme, label, help, compact }: {
   </View>;
 }
 
-export function Button({ theme, label, onPress, icon, primary, danger, disabled, iconOnly, tooltip, busy, quiet, outline, accessibleLabel, compact, matchField, fullWidth }: {
+export function Button({ theme, label, onPress, icon, primary, danger, disabled, iconOnly, tooltip, busy, quiet, outline, accessibleLabel, compact, matchField, fullWidth, minTouchHeight }: {
   theme: Theme; label: string; onPress(): void; icon?: string; primary?: boolean; danger?: boolean;
-  disabled?: boolean; iconOnly?: boolean; busy?: boolean; quiet?: boolean; outline?: boolean; accessibleLabel?: string; compact?: boolean; matchField?: boolean; fullWidth?: boolean;
+  disabled?: boolean; iconOnly?: boolean; busy?: boolean; quiet?: boolean; outline?: boolean; accessibleLabel?: string; compact?: boolean; matchField?: boolean; fullWidth?: boolean; minTouchHeight?: number;
   tooltip?: { hovered: string | null; setHovered(value: string | null): void };
 }) {
   const { colors } = theme;
   const { fontFamily, fontSize, target } = useUiMetrics();
   const size = matchField ? fieldMinHeight(target, fontSize) : compact ? Math.max(28, Math.ceil(fontSize * 1.4)) : target;
-  const buttonSize = tooltip && iconOnly ? Math.max(44, size) : size;
+  const buttonSize = Math.max(tooltip && iconOnly ? 44 : 0, minTouchHeight ?? 0, size);
   const insetHover = buttonSize > size;
   const anchor = useRef<View>(null);
   const tipId = useId();
@@ -378,13 +389,14 @@ export function ReadField({ theme, label, children, column, labelWidth }: {
 export function FormCard({ theme, title, icon, headingAction, testID, children }: {
   theme: Theme; title: string; icon: string; headingAction?: ReactNode; testID?: string; children: ReactNode;
 }) {
-  return <Card testID={testID} style={{ borderRadius: 12, borderWidth: 1, borderColor: theme.colors.border,
-    backgroundColor: theme.colors.surface0, minWidth: 0 }}>
-    <CardHeader style={{ ...row, borderBottomWidth: 1, borderColor: theme.colors.border, paddingHorizontal: 16, paddingVertical: 12 }}>
+  const { narrow, onLayout } = useFieldLayout();
+  return <Card testID={testID} onLayout={onLayout} style={{ borderRadius: 12, borderWidth: 1, borderColor: theme.colors.border,
+    backgroundColor: theme.colors.surface0, minWidth: 0, padding: narrow ? 12 : 16, gap: 12 }}>
+    <CardHeader style={{ ...wrapRow, justifyContent: "space-between", paddingHorizontal: 0, paddingVertical: 0 }}>
       <View style={{ flexShrink: 1, minWidth: 0 }}><CardTitle {...{ theme, icon }}>{title}</CardTitle></View>
       {headingAction}
     </CardHeader>
-    <CardContent style={{ paddingVertical: 16, gap: 12, minWidth: 0 }}>{children}</CardContent>
+    <CardContent style={{ paddingHorizontal: 0, paddingVertical: 0, gap: 12, minWidth: 0 }}>{children}</CardContent>
   </Card>;
 }
 
@@ -515,6 +527,23 @@ export function Disclosure({ theme, title, icon, summary, summaryError, compactS
   children: ReactNode; narrow?: boolean; testID?: string;
   expanded?: boolean; onToggle?(): void; buttonRef?: Ref<View>;
 }) {
+  const trigger = useRef<View>(null);
+  useLayoutEffect(() => {
+    if (Platform.OS !== "web" || !trigger.current) return;
+    const button = trigger.current as unknown as HTMLElement;
+    function activate(event: KeyboardEvent) {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.type === "keyup") button.click();
+    }
+    button.addEventListener("keydown", activate);
+    button.addEventListener("keyup", activate);
+    return () => {
+      button.removeEventListener("keydown", activate);
+      button.removeEventListener("keyup", activate);
+    };
+  }, []);
   const [open, setOpen] = useState(false);
   const expanded = controlled ?? open;
   const singleLineSummary = compactSummary && !summaryError;
@@ -553,7 +582,11 @@ export function Disclosure({ theme, title, icon, summary, summaryError, compactS
   }, [expanded, height, mounted, size]);
 
   return <Collapsible testID={testID} style={nested ? undefined : { backgroundColor: theme.colors.surface2, borderRadius: 8 }}>
-    <CollapsibleTrigger ref={buttonRef} expanded={expanded} accessibilityLabel={summaryError ? title + " · " + summaryError : title} aria-controls={bodyId}
+    <CollapsibleTrigger ref={(node) => {
+      trigger.current = node;
+      if (typeof buttonRef === "function") return buttonRef(node);
+      if (buttonRef) buttonRef.current = node;
+    }} expanded={expanded} aria-expanded={expanded} accessibilityLabel={summaryError ? title + " · " + summaryError : title} aria-controls={bodyId}
       onPress={onToggle ?? (() => setOpen(!expanded))}
       style={{ ...row, minHeight: target + 8, paddingHorizontal: padding, paddingVertical: 4 }}>
       <View aria-hidden style={{ flexShrink: 0 }}><Icon name={icon} size={16} color={theme.colors.foregroundMuted} /></View>

@@ -165,7 +165,7 @@ export function Collection({ theme, id, data, locale, tab, details, hostId, onSu
   function describe(item: Entry) {
     if ("l0" in item) {
       const cat = t(categoryMessageKey(item.category));
-      const src = t(item.source === "bot" ? "memoryBot" : "memoryUser");
+      const src = t(item.source === "user" ? "memoryUser" : id.startsWith("team:") ? "memoryTeam" : "memoryBot");
       const expired = !item.archived && isMemoryExpired(item);
       return {
         title: item.l0 || item.l2,
@@ -215,13 +215,17 @@ export function Collection({ theme, id, data, locale, tab, details, hostId, onSu
   </ModalState>);
 
   const hasAny = tab === "memory" ? memoryList.length > 0 : entries.length > 0;
-  const memoryBot = tab === "memory" ? details.data?.bot : undefined;
+  const enabled = tab === "memory" ? details.data?.bot?.memoryEnabled ?? details.data?.memoryEnabled : undefined;
 
   return section(<View style={{ gap: 16 }}>
-    {memoryBot && <SettingsCard>
-      <SettingsSwitch label={t("memoryEnabled")} value={memoryBot.memoryEnabled}
+    {enabled !== undefined && <SettingsCard>
+      <SettingsSwitch label={t("memoryEnabled")} value={enabled}
         disabled={data.pending || details.isFetching} onValueChange={async (memoryEnabled) => {
-          if (await scoped.change({ op: "update", id, profile: { memoryEnabled } })) await details.refetch();
+          if (details.data?.bot) {
+            if (await scoped.change({ op: "update", id, profile: { memoryEnabled } })) await details.refetch();
+          } else {
+            await scoped.change({ op: "memory", id, change: { action: "set-enabled", enabled: memoryEnabled } });
+          }
         }} />
     </SettingsCard>}
     {query.isError ? <View style={wrapRow}>

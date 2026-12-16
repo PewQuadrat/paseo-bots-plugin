@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, rm } from "node:fs/promises";
+import { validateAvatar } from "./avatar.ts";
+import { parseAvatar, type AvatarChange } from "../shared/avatar.ts";
+import { mkdir, readdir, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { defaultBotColor, type Bot, type Profile } from "../shared/bots.ts";
 import type { McpConfig } from "../shared/private-mcp.ts";
@@ -45,16 +47,45 @@ function defaultBots(): StoredAssistant[] {
   return [{ ...initial, memoryEnabled: true, id: "primary", primary: true, agentId: null, history: [] }];
 }
 
-export function createStore(root: string, seedOnRead = true) {
+export function createStore(root: string, seedOnRead = true, directory = async () => process.cwd()) {
   const file = join(root, "assistants.json");
   const serialized = createSerialQueue();
+  const avatars = join(root, "avatars");
+  const avatarPath = (revision: string) => join(avatars, revision + ".json");
+  async function saveAvatar(bots: StoredAssistant[], bot: StoredAssistant, change?: AvatarChange, signal?: AbortSignal) {
+    const old = bot.avatar?.revision;
+    if (change && change.expected !== (old ?? null)) throw new Error("AVATAR_CONFLICT");
+    const file = change?.file;
+    if (file) {
+      await validateAvatar(file.json, directory).catch(() => { throw new Error("AVATAR_INVALID"); });
+      bot.avatar = { revision: randomUUID(), name: file.name };
+      await writeJson(avatarPath(bot.avatar.revision), file.json, { flush: true, signal });
+    } else if (change) delete bot.avatar;
+    try {
+      await save(bots, signal);
+    } catch (error) {
+      if (file && bot.avatar) await rm(avatarPath(bot.avatar.revision), { force: true }).catch(() => undefined);
+      throw error;
+    }
+    if (old && change) await rm(avatarPath(old), { force: true }).catch(() => undefined);
+  }
   const save = (bots: StoredAssistant[], signal?: AbortSignal) => writeJson(file, bots, { indent: 2, signal });
   async function readSaved(): Promise<StoredAssistant[] | null> {
     const stored = await readJson<(Omit<StoredAssistant, "portrait"> & { portrait: StoredPortrait })[] | undefined>(file, undefined);
     return stored === undefined ? null : stored.map((bot) => ({ ...bot, portrait: currentPortrait(bot.portrait), memoryEnabled: bot.memoryEnabled ?? true }));
   }
+  let collected = false;
   async function read(): Promise<StoredAssistant[]> {
     const saved = await readSaved();
+    if (!collected) {
+      collected = true;
+      const current = new Set(saved?.map((bot) => bot.avatar?.revision + ".json"));
+      for (const entry of await readdir(avatars).catch(() => [])) {
+        if (/^[a-f0-9-]{36}\.json(?:\.tmp)?$/.test(entry) && !current.has(entry)) {
+          await rm(join(avatars, entry), { force: true }).catch(() => undefined);
+        }
+      }
+    }
     if (saved || !seedOnRead) return saved ?? [];
     const bots = defaultBots();
     await save(bots);
@@ -83,6 +114,12 @@ export function createStore(root: string, seedOnRead = true) {
     }),
     list: () => serialized(async () => (await read()).map(publicAssistant)),
     get: (id: string) => serialized(async () => publicAssistant(find(await read(), id))),
+    readAvatar: (id: string, revision: string) => serialized(async () => {
+      if (find(await read(), id).avatar?.revision !== revision) throw new Error("AVATAR_CONFLICT");
+      const json = await readJson(avatarPath(revision), "");
+      parseAvatar(json);
+      return json;
+    }),
     readMcp: (id: string) => serialized(async () => find(await read(), id).privateMcp ?? { revision: 0, servers: [] }),
     writeMcp: (id: string, revision: number, config: McpConfig) => mutate((bots) => {
       const bot = find(bots, id);
@@ -96,7 +133,7 @@ export function createStore(root: string, seedOnRead = true) {
     clearChatCreation: (id: string) => rm(chatCreation(id), { force: true }),
     create: (
       profile: Pick<Profile, "name"> & Partial<Profile> & { memoryEnabled?: boolean },
-      { prepare, signal }: { prepare?: (workspace: string) => Promise<void>; signal?: AbortSignal } = {},
+      { prepare, signal, avatar }: { avatar?: AvatarChange; prepare?: (workspace: string) => Promise<void>; signal?: AbortSignal } = {},
     ) => serialized(async () => {
       signal?.throwIfAborted();
       const bots = await read();
@@ -106,21 +143,24 @@ export function createStore(root: string, seedOnRead = true) {
         await prepare?.(workspace(bot.id));
         signal?.throwIfAborted();
         bots.push(bot);
-        await save(bots, signal);
+        await saveAvatar(bots, bot, avatar, signal);
       } catch (error) {
         if (prepare) await rm(dirname(workspace(bot.id)), { recursive: true, force: true });
         throw error;
       }
       return bot;
     }),
-    update: (id: string, profile: Partial<Profile> & { memoryEnabled?: boolean }) => mutate((bots) => {
+    update: (id: string, profile: Partial<Profile> & { memoryEnabled?: boolean }, avatar?: AvatarChange) => serialized(async () => {
+      const bots = await read();
       const bot = find(bots, id);
       const { defaultMailboxId, ...changes } = profile;
       if (defaultMailboxId !== undefined && (bot.defaultMailboxId ?? null) !== defaultMailboxId) {
         bot.defaultMailboxId = defaultMailboxId;
         bot.defaultMailboxRevision = randomUUID();
       }
-      return publicAssistant(Object.assign(bot, changes));
+      Object.assign(bot, changes);
+      await saveAvatar(bots, bot, avatar);
+      return publicAssistant(bot);
     }),
     archive: (id: string, tasks: ArchivedTask[]) => mutate((bots) => {
       const bot = find(bots, id);
@@ -134,9 +174,12 @@ export function createStore(root: string, seedOnRead = true) {
       delete bot.archivedTasks;
       return publicAssistant(bot);
     }),
-    remove: (id: string) => mutate((bots) => {
+    remove: (id: string) => serialized(async () => {
+      const bots = await read();
       const bot = find(bots, id);
       bots.splice(bots.indexOf(bot), 1);
+      await save(bots);
+      if (bot.avatar) await rm(avatarPath(bot.avatar.revision), { force: true }).catch(() => undefined);
       return publicAssistant(bot);
     }),
     bind: (id: string, agentId: string, verified = true, workspaceId?: string) => mutate((bots) => {

@@ -92,7 +92,8 @@ const stubs = {
     pressHandlers.set(props.accessibilityLabel, onPress);
     const style = typeof props.style === "function" ? props.style({pressed: false}) : props.style;
     pressStyles.set(props.accessibilityLabel, style);
-    return element("button")(props);
+    return element("button")({ ...props, children: typeof props.children === "function"
+      ? props.children({ pressed: false, hovered: false, focused: false }) : props.children });
   } },
 };
 const modules = new Map();
@@ -126,7 +127,9 @@ test("registers the assistant list in the default sidebar", () => {
   });
   contribute(client);
   assert.deepEqual(registered, [["addSidebarHeaderItem", "assistants"], ["addSettingsScreen", "approvals"],
-    ["addScreen", "open-chat"], ["addTimelineRenderer", "bot-schedule-result"], ["addTimelineRenderer", "bot-mail-card"], ["addTimelineRenderer", "bot-connect-app"], ["addTimelineRenderer", "bot-obsidian-review"], ["addTimelineRenderer", "bot-change-review"], ["addAttachmentSource", "bot-delegation"], ["addComposerItem", "bot-delegation"], ["addTimelineRenderer", "bot-delegation-started"], ["addTimelineTransformer", "bot-delegation-receipt"], ["addTimelineTransformer", "mail-connection-card"],
+    ["addScreen", "open-chat"], ["addTimelineRenderer", "bot-starter"], ["addTimelineRenderer", "team-row"], ["addTimelineRenderer", "bot-schedule-result"], ["addTimelineRenderer", "bot-mail-card"], ["addTimelineRenderer", "bot-connect-app"], ["addTimelineRenderer", "bot-minutes-meeting"],
+    ["addTimelineRenderer", "bot-minutes-recap"],
+    ["addTimelineRenderer", "bot-obsidian-review"], ["addTimelineRenderer", "bot-change-review"], ["addAttachmentSource", "bot-delegation"], ["addComposerItem", "bot-delegation"], ["addTimelineRenderer", "bot-delegation-started"], ["addTimelineTransformer", "bot-delegation-receipt"], ["addTimelineTransformer", "mail-connection-card"],
     ["addTimelineTransformer", "private-mcp-authentication"], ["addTimelineRenderer", "private-mcp-authentication"]]);
 });
 
@@ -168,6 +171,104 @@ function renderSidebar(options = {}, client = cache) {
 
 test("renders the Bot grid inline inside the default sidebar item", () => {
   assert.match(renderSidebar(), /Ally/);
+});
+
+test("a Team reply opens its own member session from the author control", async () => {
+  const { TeamRow } = loadModule(resolve(import.meta.dirname, "../client/teams"));
+  const sdk = stubs["@getpaseo/plugin/client"];
+  const original = sdk.useRpc;
+  const client = new QueryClient();
+  const calls = [];
+  const visits = [];
+  const post = { id: "reply", author: fixture, agentId: "child-a", at: 100, text: "Reviewed.", role: "Review" };
+  const quote = { id: "question", author: { ...fixture, name: "Research" }, agentId: "child-b", text: "Ready?" };
+  client.setQueryData(["team-row", "host", "main", "reply"], { post, quote });
+  sdk.useRpc = () => async input => {
+    calls.push(input);
+    return { main: input.target };
+  };
+  try {
+    pressHandlers.clear();
+    const markup = renderToStaticMarkup(createElement(QueryClientProvider, { client },
+      createElement(TeamRow, { host: { id: "host" }, theme, agentId: "main", item: { data: { kind: "post", id: "reply" } },
+        navigate: id => visits.push(id) })));
+    assert.match(markup, /<button aria-label="Ally · teamDetails">.*<span>Ally<\/span>.*?<\/button>/);
+    assert.match(markup, /Research.*Ready\?/);
+    assert.equal(markup.split("Reviewed.").length, 2);
+    await pressHandlers.get("Ally · teamDetails")();
+    assert.deepEqual(calls, [{ op: "child", main: "main", id: "reply", target: "child-a" }]);
+    assert.deepEqual(visits, ["child-a"]);
+  } finally {
+    sdk.useRpc = original;
+    pressHandlers.clear();
+    client.clear();
+  }
+});
+
+test("a Team reply previews a multiline question on one line and keeps the full accessible quote", () => {
+  const { TeamRow } = loadModule(resolve(import.meta.dirname, "../client/teams"));
+  const client = new QueryClient();
+  const post = { id: "reply", author: fixture, at: 100, text: "青竹926" };
+  const quote = { id: "question", author: { ...fixture, name: "小保安" }, text: "小博士，\n请核对代号。" };
+  client.setQueryData(["team-row", "host", "main", "reply"], { post, quote });
+  try {
+    const markup = renderToStaticMarkup(createElement(QueryClientProvider, { client },
+      createElement(TeamRow, { host: { id: "host" }, theme, agentId: "main", item: { data: { kind: "post", id: "reply" } } })));
+    assert.match(markup, /小保安[\s\S]*小博士， 请核对代号。.*<\/button>.*<article>青竹926<\/article>/);
+    assert.ok(pressHandlers.has("小保安 · teamQuote · 小博士，\n请核对代号。"));
+  } finally {
+    pressHandlers.clear();
+    client.clear();
+  }
+});
+
+test("selecting a Team quote highlights the original and respects reduced motion", () => {
+  const { TeamRow } = loadModule(resolve(import.meta.dirname, "../client/teams"));
+  const client = new QueryClient();
+  const post = { id: "reply", author: fixture, at: 100, text: "Reviewed." };
+  const quote = { id: "question", author: { ...fixture, name: "Research" }, text: "Ready?" };
+  client.setQueryData(["team-row", "host", "main", "reply"], { post, quote });
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const scrolls = [];
+  const highlights = [];
+  let reduced = false;
+  try {
+    pressHandlers.clear();
+    renderToStaticMarkup(createElement(QueryClientProvider, { client },
+      createElement(TeamRow, { host: { id: "host" }, theme, agentId: "main", item: { data: { kind: "post", id: "reply" } } })));
+    Object.defineProperty(globalThis, "document", { configurable: true, value: {
+      getElementById: id => id === "team-question" ? {
+        ownerDocument: { defaultView: { matchMedia: () => ({ matches: reduced }) } },
+        scrollIntoView: options => scrolls.push(options),
+        animate: frames => highlights.push(frames),
+      } : null,
+    } });
+    const selectQuote = pressHandlers.get("Research · teamQuote · Ready?");
+    selectQuote();
+    reduced = true;
+    selectQuote();
+    assert.deepEqual(scrolls, [{ block: "center", behavior: "smooth" }, { block: "center", behavior: "instant" }]);
+    assert.equal(highlights.length, 2);
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else delete globalThis.document;
+    pressHandlers.clear();
+    client.clear();
+  }
+});
+
+test("a Team question keeps a single inline mention with its Markdown body", () => {
+  const { TeamRow } = loadModule(resolve(import.meta.dirname, "../client/teams"));
+  const client = new QueryClient();
+  for (const text of ["Check **permissions**?", "@Research Check **permissions**?"]) {
+    const post = { id: "ask", author: fixture, at: 100, text, target: { ...fixture, name: "Research" } };
+    client.setQueryData(["team-row", "host", "main", "ask"], { post });
+    const markup = renderToStaticMarkup(createElement(QueryClientProvider, { client },
+      createElement(TeamRow, { host: { id: "host" }, theme, agentId: "main", item: { data: { kind: "post", id: "ask" } } })));
+    assert.match(markup, /<article>[^<]*@Research[^<]*Check \*\*permissions\*\*\?<\/article>/);
+    assert.equal(markup.split("@Research").length, 2);
+  }
+  client.clear();
 });
 
 test("a sidebar without a snapshot keeps loading after the first list request fails", async () => {
@@ -497,7 +598,7 @@ test("wide desktop reveals settings on interaction and compact or touch clients 
   const settings = "Ally · settings";
   renderSidebar();
   assert.equal(pressStyles.get(settings).opacity, 0);
-  assert.equal(typeof pressHandlers.get("add"), "function");
+  assert.equal(typeof pressHandlers.get("teamAdd"), "function");
   try {
     focusedComposers = [{ agent: { metadata: { "personal-assistants.bot-id": fixture.id } } }];
     renderSidebar();
@@ -549,7 +650,7 @@ test("archived Bots leave the grid and shortcuts and wait behind the header icon
     shortcutHandlers.clear();
     const markup = renderSidebar({ shortcutsEnabled: true, openScreen: (input) => calls.push(input) });
     assert.match(markup, /aria-label="archivedBots \(1\)"/);
-    assert.ok(markup.indexOf("archivedBots (1)") < markup.indexOf('aria-label="add"'));
+    assert.ok(markup.indexOf("archivedBots (1)") < markup.indexOf('aria-label="teamAdd"'));
     assert.doesNotMatch(markup, /aria-label="Event/);
     assert.doesNotMatch(markup, /data-testid="paseo-bots-archived-unread"/);
     const before = requests.length;
@@ -1031,4 +1132,73 @@ test("a successful Hub run identifies the outcome and start time alongside the a
   } } }));
   assert.match(markup, /Release.*scheduleRunSucceeded.*All checks passed.*aria-label="hubRunLink"/);
   assert.ok(markup.includes(new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" }).format(new Date(startedAt))));
+});
+
+test("a member bubble opens its own session during generation and renders the public reply in place", async () => {
+  const { TeamRow } = loadModule(resolve(import.meta.dirname, "../client/teams"));
+  const sdk = stubs["@getpaseo/plugin/client"];
+  const original = sdk.useRpc;
+  const client = new QueryClient();
+  const visits = [];
+  const task = { id: "task", owner: "primary", state: "working" };
+  const bubble = { id: "delivery", taskId: task.id, member: "primary", at: 100 };
+  client.setQueryData(["assistants", "list"], { bots: [fixture] });
+  sdk.useRpc = () => async input => {
+    assert.equal(input.op, "child");
+    assert.equal(input.main, "main");
+    return { main: input.target };
+  };
+  const render = (state, postId) => {
+    client.setQueryData(["teams", "host"], {
+      teams: [{ id: "team", members: ["primary", "other"] }],
+      sessions: [{ main: "main", team: "team", approvals: {}, children: { primary: "one", other: "two" },
+        tasks: [{ ...task, state }], bubbles: [{ ...bubble, postId }] }],
+    });
+    return renderToStaticMarkup(createElement(QueryClientProvider, { client },
+      createElement(TeamRow, { host: { id: "host" }, theme, agentId: "main", item: { data: { kind: "member", id: "delivery" } },
+        navigate: id => visits.push(id) })));
+  };
+  try {
+    pressHandlers.clear();
+    assert.match(render("working"), /teamWorking/);
+    await pressHandlers.get("Ally · teamDetails")();
+    assert.deepEqual(visits, ["one"]);
+    const stopped = render("stopped");
+    assert.match(stopped, /teamResume/);
+    assert.doesNotMatch(stopped, /teamWorking/);
+    client.setQueryData(["team-row", "host", "main", "response"], {
+      post: { id: "response", agentId: "one", author: fixture, at: 200, text: "Review ready" },
+    });
+    const completed = render("complete", "response");
+    assert.equal(completed.match(/Review ready/g)?.length, 1);
+    assert.doesNotMatch(completed, /teamWorking/);
+  } finally {
+    sdk.useRpc = original;
+    pressHandlers.clear();
+    client.clear();
+  }
+});
+
+test("Team tiles combine all sessions without mixing badges between teams", () => {
+  const { teamTiles } = loadModule(resolve(import.meta.dirname, "../client/teams"));
+  const teams = ["a", "b", "c"].map(id => ({ id, name: id }));
+  const sessions = [
+    { team: "a", main: "one", unread: "first", approvals: {}, tasks: [{ state: "working" }] },
+    { team: "b", main: "two", approvals: { member: {} }, tasks: [] },
+    { team: "a", main: "three", unread: "next", approvals: {}, tasks: [{ state: "failed" }, { state: "lost" }] },
+  ];
+  const tiles = teamTiles(teams, sessions, "host", false);
+  assert.deepEqual(tiles.map(t => [t.id, t.running, t.waiting, t.unread]), [
+    ["a", true, true, { failed: true, id: "first", agentId: "one" }],
+    ["b", false, true, undefined],
+    ["c", false, false, undefined],
+  ]);
+});
+
+test("specific errors take precedence over schedule and missing-resource fallbacks", () => {
+  const { assistantErrorKey } = loadModule(resolve(import.meta.dirname, "../client/data"));
+  for (const [code, expected] of [
+    ["MAIL_DRAFT_NOT_FOUND", "mailReviewAgain"], ["SCHEDULE_HOST_MODEL_REFERENCE_UNSUPPORTED", "scheduleModelReferenceUnavailable"],
+    ["SCHEDULE_HOST_OFFLINE", "taskUnavailable"], ["BOT_NOT_FOUND", "stale"], ["constructor", "failed"], ["", "failed"],
+  ]) assert.equal(assistantErrorKey(code), expected);
 });

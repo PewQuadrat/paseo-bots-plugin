@@ -1,10 +1,12 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
+import { minutesLanguage } from "./minutes-language.ts";
 import { obsidianConnectionIssue, obsidianKey } from "./obsidian.ts";
 
 export const feishuScopePolicyMessage = "The requested scope is blocked by data security policy. Please check your data security settings. Access denied due to platform policy. If you have questions, contact customer support for help.";
 
 export const connectApps = {
+  minutes: { provider: "minutes", name: "Minutes", icon: "minutes", description: "connectMinutesDescription" },
   composio: {
     provider: "composio", name: "Composio", icon: "composio", description: "connectComposioDescription",
   },
@@ -35,7 +37,7 @@ export const connectApps = {
 } as const satisfies Record<string, {
   name: string; icon: string; description: string; readTools?: readonly string[];
 } & ({ provider: "remote-mcp"; endpoint: string; identityTool?: string; oauth: { origins: readonly string[]; scopes: readonly string[] } } |
-  { provider: "lark-cli"; installUrl: string } | { provider: "apple-apps" | "obsidian" | "composio" })>;
+  { provider: "lark-cli"; installUrl: string } | { provider: "apple-apps" | "obsidian" | "composio" | "minutes" })>;
 
 export const connectAppIds = Object.keys(connectApps).filter((id): id is keyof typeof connectApps => Object.hasOwn(connectApps, id));
 export const connectApp = z.enum(connectAppIds);
@@ -54,7 +56,7 @@ export const connectState = z.discriminatedUnion("kind", [
     providerMessage: z.literal(feishuScopePolicyMessage).optional() }),
   waiting,
   z.object({ kind: z.literal("connected"), account: z.string(), revision: z.uuid(),
-    identity: z.enum(["user", "bot"]).optional(), manageUrl: z.url().optional(), providerMessage: z.literal(feishuScopePolicyMessage).optional() }),
+    identity: z.enum(["user", "bot"]).optional(), minutesLanguage: minutesLanguage.optional(), manageUrl: z.url().optional(), providerMessage: z.literal(feishuScopePolicyMessage).optional() }),
 ]);
 export type ConnectState = z.infer<typeof connectState>;
 export const connectCardKind = "bot-connect-app";
@@ -68,6 +70,7 @@ export const connectRpc = defineRpc({
   name: "connect-apps",
   input: z.discriminatedUnion("action", [
     z.object({ action: z.literal("list") }),
+    z.object({ action: z.literal("minutes-language"), app: z.literal("minutes"), language: minutesLanguage }),
     z.object({ action: z.literal("composio-apps"), revision: z.uuid() }),
     z.object({ action: z.enum(["status", "cancel", "disconnect", "recheck"]), app: connectApp }),
     z.object({ action: z.literal("begin"), app: connectApp, locale: connectLocale }),

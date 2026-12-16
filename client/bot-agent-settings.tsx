@@ -23,9 +23,9 @@ export function agentConfigSummary(config: BotAgentConfig | null | undefined, ho
   return [...identity, config.thinkingOptionId, config.modeId].filter(Boolean).join(" · ");
 }
 
-export function BotAgentSettings({ theme, data, id, hostId, config: selection, onChange, pending = data.pending, focusRequest, issue, title }: {
+export function BotAgentSettings({ theme, data, id, hostId, config: selection, onChange, pending = data.pending, focusRequest, issue, title, defaultsHint }: {
   theme: Theme; data: AssistantData; id?: string; hostId?: string; config?: BotAgentConfig | null;
-  onChange(value: BotAgentConfig | null): void; pending?: boolean; focusRequest?: number; title?: string;
+  onChange(value: BotAgentConfig | null): void; pending?: boolean; focusRequest?: number; title?: string; defaultsHint?: string;
   issue?: { field: NonNullable<ReturnType<typeof agentConfigErrorField>>; text: string };
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -138,7 +138,7 @@ export function BotAgentSettings({ theme, data, id, hostId, config: selection, o
         }} />
       </View>}
       {hint && <ModalText theme={theme} muted size="caption">{hint}</ModalText>}
-      <ModalText theme={theme} muted size="caption">{t("botScheduleDefaults")}</ModalText>
+      <ModalText theme={theme} muted size="caption">{defaultsHint ?? t("botScheduleDefaults")}</ModalText>
       {issue && <ErrorDescription id={errorId} text={issue.text} />}
     </Disclosure>
   </View>;

@@ -1,3 +1,4 @@
+import { AvatarField, type useAvatarDraft } from "./avatar-field";
 import { useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { Pressable, View, type TextInput } from "react-native";
@@ -21,10 +22,11 @@ const colors = [
   ["lightGray", "#DAD4CB"],
 ] as const;
 
-export function BotProfileFields({ theme, data, profile, onChange, id, hostId, hostField, roleExtra, pending = data.pending,
+export function BotProfileFields({ theme, data, avatarDraft, profile, onChange, id, hostId, hostField, roleExtra, pending = data.pending,
   nameError, nameFocusRequest, colorValidation, agentFocusRequest, agentIssue }: {
   theme: Theme; data: AssistantData; profile: Profile; onChange(fields: Partial<Profile>): void;
   id?: string; hostId?: string; hostField?: ReactNode; roleExtra?: ReactNode; pending?: boolean; nameError?: string; nameFocusRequest?: number;
+  avatarDraft?: ReturnType<typeof useAvatarDraft>;
   colorValidation?: Ref<ColorValidation>;
   agentFocusRequest?: number;
   agentIssue?: React.ComponentProps<typeof BotAgentSettings>["issue"];
@@ -43,22 +45,9 @@ export function BotProfileFields({ theme, data, profile, onChange, id, hostId, h
   const agentSettings = <BotAgentSettings key={hostId} {...{ theme, data, id, hostId, pending }}
     title={roleExtra ? t("mailRunSettings") : undefined} focusRequest={agentFocusRequest} issue={agentIssue} config={agentConfig} onChange={(agentConfig) => onChange({ agentConfig })} />;
 
-  return <View style={{ gap: 16 }} onLayout={onLayout}>
-    <FieldGroup {...{ theme, narrow }}>
-      <View style={{ ...wrapRow, alignItems: "flex-start", columnGap: 10, rowGap: 12 }}>
-        <View style={column}>
-          <Field theme={theme} label={t("name")} placeholder={t("namePlaceholder")} value={name}
-            onChangeText={(name) => onChange({ name })} inputRef={nameInput} error={nameError}
-            errorMessage={agentFocusRequest !== undefined} editable={!pending} maxLength={80} />
-        </View>
-        {hostField && <View style={[column, { gap: 8 }]}>
-          <ModalText theme={theme} strong size="caption">{t("host")}</ModalText>
-          {hostField}
-        </View>}
-      </View>
-      {agentFocusRequest !== undefined && agentSettings}
+  const presets = <>
       <View style={{ gap: 8 }}>
-        <ModalText theme={theme} strong size="caption">{t("avatar")}</ModalText>
+        {!avatarDraft && <ModalText theme={theme} strong size="caption">{t("avatar")}</ModalText>}
         <ScrollView horizontal contentContainerStyle={{ alignItems: "center", gap: 4 }}>
           {portraitChoices.map((value) => <Pressable key={value} accessibilityRole="button"
             accessibilityLabel={t(value)} aria-selected={value === portrait} disabled={pending} onPress={() => onChange({ portrait: value })}
@@ -90,6 +79,25 @@ export function BotProfileFields({ theme, data, profile, onChange, id, hostId, h
         {customizing && !pending && <ColorPicker {...{ theme, color }} onChange={setColor} validationRef={colorValidation}
           labels={{ field: t("colorField"), hue: t("colorHue"), hex: t("colorHex"), invalidHex: t("invalidColorHex") }} />}
       </View>
+  </>;
+
+  return <View style={{ gap: 16 }} onLayout={onLayout}>
+    <FieldGroup {...{ theme, narrow }}>
+      <View style={{ ...wrapRow, alignItems: "flex-start", columnGap: 10, rowGap: 12 }}>
+        <View style={column}>
+          <Field theme={theme} label={t("name")} placeholder={t("namePlaceholder")} value={name}
+            onChangeText={(name) => onChange({ name })} inputRef={nameInput} error={nameError}
+            errorMessage={agentFocusRequest !== undefined} editable={!pending} maxLength={80} />
+        </View>
+        {hostField && <View style={[column, { gap: 8 }]}>
+          <ModalText theme={theme} strong size="caption">{t("host")}</ModalText>
+          {hostField}
+        </View>}
+      </View>
+      {agentFocusRequest !== undefined && agentSettings}
+      {avatarDraft ? <AvatarField {...{ theme, data, profile, pending, id, hostId }} draft={avatarDraft}>
+        {presets}
+      </AvatarField> : presets}
     </FieldGroup>
     <FieldGroup {...{ theme, narrow }}>
       <Field {...{ theme }} label={t("instructions")} placeholder={t("instructionsPlaceholder")} value={role} onChangeText={(role) => onChange({ role })} editable={!pending} multiline maxLength={16_000} />
