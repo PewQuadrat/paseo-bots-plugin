@@ -11,7 +11,8 @@ import { readJson, writeJson } from "./json-file.ts";
 import { createKeyedSerialQueue } from "./serial-queue.ts";
 import { mailError, mailReviewExempt, type MailConnections, type StoredMailConnection } from "./mail-connections.ts";
 import type { createMailPool } from "./mail-pool.ts";
-import { imapBody, imapHeader, imapHeaderFields } from "./mail-imap.ts";
+import { graphAttachments, MiB, readBytes, type FilePart, type MailFile } from "./mail-attachments.ts";
+import { imapAttachments, imapFile, imapBody, imapHeader, imapHeaderFields } from "./mail-imap.ts";
 import { asMailHeader, graphBody, GraphError, graphFields, graphHeader, graphPage, graphRequest, graphRoot } from "./mail-graph.ts";
 
 const graphMessage = graphHeader.extend({ isRead: z.boolean().optional(), parentFolderId: z.string().optional() });
@@ -28,6 +29,7 @@ type MarkInput = z.infer<typeof mailboxMarkRead>;
 type Preview = z.infer<typeof mailboxReview>;
 type Operation = Preview & { authorization: string; botId: string; agentId: string; connectionId: string; folderId: string; targets: Target[]; offset: number; inFlight?: boolean; reviewAction?: MailReviewAction; exemptionRevision?: string };
 const pageSize = 30;
+const headerScanLimit = 300;
 const batchSize = 40;
 const fail = (code: string): never => { throw new Error(code); };
 const messagesUrl = (folder: string) => graphRoot + "/me/mailFolders/" + encodeURIComponent(folder) + "/messages";
@@ -169,35 +171,58 @@ export function createMailOperations(root: string, connections: MailConnections,
     const cursor = input.cursor ? z.object({
       botId: z.string(), connectionId: z.uuid(), folder: z.string(), filters: z.object({
         from: z.string().optional(), subject: z.string().optional(), since: z.string().optional(), before: z.string().optional(),
-      }), next: z.union([z.string(), z.number()]), validity: z.string().optional(),
+      }), next: z.union([z.string(), z.number()]), validity: z.string().optional(), localFilter: z.boolean().optional(),
     }).parse(await unseal(input.cursor)) : undefined;
     if (cursor && cursor.botId !== botId) return fail("MAIL_REFERENCE_EXPIRED");
     const choice = await select(botId, cursor?.connectionId ?? input.connectionId, cursor?.folder ?? input.folder);
     if ("choices" in choice) return { errorCode: "MAIL_ACCOUNT_REQUIRED", choices: choice.choices };
     const { connection: { id }, folder: { id: folder } } = choice;
     const filters = cursor?.filters ?? { from: input.from, subject: input.subject, since: input.since, before: input.before };
-    const sealCursor = (next: number | string, validity?: string) => seal({ botId, connectionId: id, folder, filters, next, validity });
+    const sealCursor = (next: number | string, validity?: string, localFilter?: boolean) =>
+      seal({ botId, connectionId: id, folder, filters, next, validity, localFilter });
     const toRow = async (target: Target, header: ReturnType<typeof summary>) =>
       ({ ...summary(header), reference: await seal({ botId, connectionId: id, folder, target }) });
     if ("imap" in choice.connection.secret) return imap(botId, id, folder, "read", true, async (client, validity) => {
       if (cursor && (cursor.validity !== validity || typeof cursor.next !== "number")) return fail("MAIL_REFERENCE_EXPIRED");
-      const results = await client.search({
-        ...(filters.from && { from: filters.from }), ...(filters.subject && { subject: filters.subject }),
+      const range = {
         ...(filters.since && { since: new Date(filters.since) }),
         ...(filters.before && { before: new Date(Date.parse(filters.before) + 86_400_000) }),
         ...(cursor && { uid: "1:" + cursor.next }),
+      };
+      let localFilter = cursor?.localFilter ?? false;
+      let results = await client.search(localFilter ? range : {
+        ...range, ...(filters.from && { from: filters.from }), ...(filters.subject && { subject: filters.subject }),
       }, { uid: true });
+      // ImapFlow returns false for a refused SEARCH, [] for no matches and throws on transport errors.
+      if (results === false && !localFilter && (filters.from || filters.subject)) {
+        localFilter = true;
+        results = await client.search(range, { uid: true });
+      }
+      if (results === false) return fail("MAIL_SEARCH_REJECTED");
       if (!results) return fail("MAIL_CONNECTION_FAILED");
       const uids = results.filter((uid) => !cursor || uid <= Number(cursor.next)).sort((a, b) => b - a);
-      const batch = uids.slice(0, pageSize);
-      const rows = batch.length ? await client.fetchAll(batch, imapHeaderFields, { uid: true }) : [];
-      const match = (header: ReturnType<typeof imapHeader>) => (!filters.from || header.from.toLowerCase() === filters.from) &&
-        (!filters.since || Date.parse(header.receivedAt) >= Date.parse(filters.since)) &&
-        (!filters.before || Date.parse(header.receivedAt) < Date.parse(filters.before));
-      return { messages: await Promise.all(rows.sort((a, b) => b.uid - a.uid).flatMap((message) => {
-        const header = imapHeader(message);
-        return match(header) ? [toRow({ kind: "imap", validity, uid: message.uid }, header)] : [];
-      })), next: uids.length > batch.length ? await sealCursor(batch[batch.length - 1] - 1, validity) : undefined };
+      const limit = Math.min(uids.length, localFilter ? headerScanLimit : pageSize);
+      const messages = [];
+      const subject = localFilter && filters.subject?.normalize("NFKC").toLowerCase();
+      let scanned = 0;
+      while (scanned < limit && messages.length < pageSize) {
+        const batch = uids.slice(scanned, Math.min(scanned + pageSize, limit));
+        const rows = await client.fetchAll(batch, { envelope: true, internalDate: true }, { uid: true });
+        const byUid = new Map(rows.map(message => [message.uid, message]));
+        for (const uid of batch) {
+          scanned++;
+          const message = byUid.get(uid);
+          if (!message) continue;
+          const header = imapHeader(message);
+          if (filters.from && header.from.toLowerCase() !== filters.from) continue;
+          if (subject && !message.envelope?.subject?.normalize("NFKC").toLowerCase().includes(subject)) continue;
+          if (filters.since && !(Date.parse(header.receivedAt) >= Date.parse(filters.since))) continue;
+          if (filters.before && !(Date.parse(header.receivedAt) < Date.parse(filters.before))) continue;
+          messages.push(await toRow({ kind: "imap", validity, uid }, header));
+          if (messages.length === pageSize) break;
+        }
+      }
+      return { messages, next: scanned < uids.length ? await sealCursor(uids[scanned], validity, localFilter) : undefined };
     });
     const predicates = [
       filters.since && "receivedDateTime ge " + filters.since,
@@ -214,7 +239,68 @@ export function createMailOperations(root: string, connections: MailConnections,
       next: page["@odata.nextLink"] ? await sealCursor(page["@odata.nextLink"]) : undefined };
   }
 
-  async function readMessage(botId: string, ref: Reference, capability: "read" | "trash") {
+  async function listFiles(ref: Reference, agentId: string, capability: "event" | "read", parts: FilePart[]) {
+    const { generation } = await checked(ref.botId, ref.connectionId, ref.folder, capability);
+    return Promise.all(parts.map(async ({ id, unsupported, name, type, size }) => ({
+      name, type, size: size ?? null, ...(unsupported ? { unsupported: true } : {
+        reference: await seal({ ref, agentId, capability, generation, part: id }),
+      }),
+    })));
+  }
+
+  async function eventFiles(ref: Reference, agentId: string) {
+    const { botId, connectionId, folder, target } = ref;
+    if (target.kind === "imap") return imap(botId, connectionId, folder, "event", true, async (client, validity) => {
+      if (validity !== target.validity) return fail("MAIL_REFERENCE_EXPIRED");
+      const message = await client.fetchOne(String(target.uid), imapHeaderFields, { uid: true });
+      if (!message) return fail("MAIL_REFERENCE_EXPIRED");
+      return listFiles(ref, agentId, "event", imapAttachments(message.bodyStructure));
+    });
+    const token = await access(botId, connectionId, folder, "event");
+    const message = await getGraph(target, token, folder);
+    if (!message) return fail("MAIL_REFERENCE_EXPIRED");
+    return listFiles(ref, agentId, "event", message.hasAttachments
+      ? await graphAttachments(graphMessageUrl(folder, target.id), token) : []);
+  }
+
+  async function attachment(botId: string, agentId: string, reference: string, eventActive = false, limit = 25 * MiB): Promise<MailFile> {
+    const file = z.object({ ref: referenceSchema, agentId: z.string(), generation: z.string(),
+      part: z.string(), capability: z.enum(["event", "read"]) }).parse(await unseal(reference));
+    const { ref: { connectionId, folder, target }, capability, generation } = file;
+    if (file.ref.botId !== botId || file.agentId !== agentId || capability === "event" && !eventActive)
+      return fail("MAIL_REFERENCE_EXPIRED");
+    const validate = async () => {
+      if ((await checked(botId, connectionId, folder, capability)).generation !== generation) return fail("MAIL_CONNECTION_CHANGED");
+    };
+    await validate();
+    const selectPart = <T extends FilePart>(parts: T[]) => {
+      const part = parts.find(item => !item.unsupported && item.id === file.part);
+      if (!part) return fail("MAIL_REFERENCE_EXPIRED");
+      if (part.size !== undefined && part.size > limit) return fail("MAIL_ATTACHMENT_LIMIT");
+      return part;
+    };
+    const origin = { connectionId, folder, capability, generation };
+    if (target.kind === "imap") return imap(botId, connectionId, folder, capability, true, async (client, validity) => {
+      if (validity !== target.validity) return fail("MAIL_REFERENCE_EXPIRED");
+      const message = await client.fetchOne(String(target.uid), imapHeaderFields, { uid: true });
+      if (!message) return fail("MAIL_REFERENCE_EXPIRED");
+      const part = selectPart(imapAttachments(message.bodyStructure));
+      const bytes = await imapFile(client, target.uid, part, limit);
+      await validate();
+      return { name: part.name, content: bytes, source: "mail", origin };
+    });
+    const token = await access(botId, connectionId, folder, capability);
+    if (!await getGraph(target, token, folder)) return fail("MAIL_REFERENCE_EXPIRED");
+    const url = graphMessageUrl(folder, target.id);
+    const part = selectPart(await graphAttachments(url, token));
+    const response = await graphRequest(url + "/attachments/" + encodeURIComponent(part.id) + "/$value", token);
+    if (!response.body) return fail("MAIL_ATTACHMENT_INCOMPLETE");
+    const bytes = await readBytes(response.body as import("node:stream/web").ReadableStream<Uint8Array>, limit, part.size);
+    await validate();
+    return { name: part.name, content: bytes, source: "mail", origin };
+  }
+
+  async function readMessage(botId: string, ref: Reference, capability: "read" | "trash", agentId = "") {
     const { connectionId, folder, target } = ref;
     if (target.kind === "imap") return imap(botId, connectionId, folder, capability, true, async (client, validity) => {
       if (validity !== target.validity) return fail("MAIL_REFERENCE_EXPIRED");
@@ -224,7 +310,7 @@ export function createMailOperations(root: string, connections: MailConnections,
       if (capability === "trash") return header;
       const content = await imapBody(client, message);
       await checked(botId, connectionId, folder, capability);
-      return { ...header, ...content };
+      return { ...header, ...content, attachments: await listFiles(ref, agentId, "read", imapAttachments(message.bodyStructure)) };
     });
     const token = await access(botId, connectionId, folder, capability);
     const message = await getGraph(target, token, folder);
@@ -233,7 +319,8 @@ export function createMailOperations(root: string, connections: MailConnections,
     const content = await graphBody(token, target.id, folder);
     if (!content) return fail("MAIL_REFERENCE_EXPIRED");
     await checked(botId, connectionId, folder, capability);
-    return { ...summary(asMailHeader(message)), ...content };
+    const files = message.hasAttachments ? await graphAttachments(graphMessageUrl(folder, target.id), token) : [];
+    return { ...summary(asMailHeader(message)), ...content, attachments: await listFiles(ref, agentId, "read", files) };
   }
 
   async function unread(botId: string, connection: StoredMailConnection, folder: string) {
@@ -471,7 +558,8 @@ export function createMailOperations(root: string, connections: MailConnections,
       return visible(value);
   }
   return { search, prepareMark, prepareTrash, run,
-    read: async (botId: string, token: string) => readMessage(botId, await reference(botId, token), "read"),
+    attachment, eventFiles,
+    read: async (botId: string, token: string, agentId: string) => readMessage(botId, await reference(botId, token), "read", agentId),
     get: async (botId: string, agentId: string, id: string) => visible(await get(botId, agentId, id)),
   };
 }

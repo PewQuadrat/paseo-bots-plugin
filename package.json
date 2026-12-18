@@ -1,7 +1,7 @@
 {
   "name": "personal-assistants",
   "private": true,
-  "version": "0.7.0",
+  "version": "0.8.0",
   "license": "MIT",
   "files": [
     "paseo-plugin.json",
@@ -47,6 +47,7 @@
     "diff": "^9.0.0",
     "html-to-text": "^10.0.1",
     "imapflow": "^2.12.2",
+    "libqp": "3.0.2",
     "mcp-icloud": "2.1.4",
     "nodemailer": "^10.6.4",
     "opencc-js": "1.4.2",
