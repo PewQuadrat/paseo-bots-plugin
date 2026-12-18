@@ -1,3 +1,4 @@
+import { transcriptForOutput } from "./minutes-text.ts";
 import { createTranscript, type TranscriptRow } from "./meeting-transcript.ts";
 import { randomUUID } from "node:crypto";
 import { clearInterval, setInterval, clearTimeout, setTimeout } from "node:timers";
@@ -8,7 +9,14 @@ import { meetingIssue, type MeetingAction, type MeetingNotes, type MeetingRecap,
 
 export type MeetingOwner = { agentId: string; botId: string; name: string; turnId?: string };
 export type TranscriptLine = { line: number; text: string; offsetMs: number; original?: string; native?: string };
+type Processed = {
+  lines: { text: string; offsetMs: number }[];
+  named?: boolean;
+  setTitle?(title: string): Promise<boolean>;
+};
 export type MeetingSegment = {
+  model?: string;
+  processed?(signal: AbortSignal): Promise<Processed | undefined>;
   device?: string;
   read(): Promise<TranscriptLine[]>;
   incomplete?(): boolean;
@@ -21,8 +29,9 @@ export type MeetingSegment = {
 };
 export type MeetingDriver = {
   simulated: boolean;
+  model?(): Promise<string | undefined>;
   check?(environment: MeetingSnapshot["environment"], language: MinutesLanguage): Promise<unknown>;
-  start(environment: MeetingSnapshot["environment"], id: string, language: MinutesLanguage): Promise<MeetingSegment>;
+  start(environment: MeetingSnapshot["environment"], id: string, language: MinutesLanguage, title?: string): Promise<MeetingSegment>;
 };
 export class UnconfirmedStop extends Error {
   readonly segment: MeetingSegment;
@@ -32,8 +41,12 @@ export class UnconfirmedStop extends Error {
   }
 }
 
-type DraftOptions = Pick<MeetingSnapshot, "environment" | "mode">;
+type DraftOptions = Pick<MeetingSnapshot, "environment" | "mode" | "title">;
 type Run = {
+  controller: AbortController;
+  autoTitle?: boolean;
+  parts: { segment: number; start: number; end: number; result: Promise<Processed | undefined> }[];
+  finalLog?: ReturnType<typeof createTranscript>;
   confirmedSeq: number;
   offeredSeq: number;
   originalSeq?: number;
@@ -82,6 +95,12 @@ export function createMeetings(driver: MeetingDriver, options: { pollMs?: number
   const waitMs = options.waitMs ?? 25_000;
   const tailMs = options.tailMs ?? 5 * 60_000;
 
+  async function closeLogs(run: Run) {
+    run.controller.abort();
+    run.parts = [];
+    await Promise.all([run.log.close(), run.finalLog?.close()]);
+  }
+
   function owned(owner: MeetingOwner, id: string) {
     const run = runs.get(id);
     return run?.owner.agentId === owner.agentId && run.owner.botId === owner.botId ? run : undefined;
@@ -90,7 +109,7 @@ export function createMeetings(driver: MeetingDriver, options: { pollMs?: number
   function visible(run: Run): MeetingSnapshot {
     if (run.lastRead !== undefined && !run.reading && Date.now() - run.lastRead > 75_000 &&
         (run.view.listener === "starting" || run.view.listener === "listening")) void finish(run, "interrupted");
-    return { ...run.view, device: run.view.state === "active" ? run.segment?.device : undefined,
+    return { ...run.view, transcriptAvailable: !!run.finalLog && !run.expired && !run.revoked, device: run.view.state === "active" ? run.segment?.device : undefined,
       resuming: run.view.state === "checking" && run.pausedAt !== undefined,
       availableFrom: run.log.failed ? run.log.availableFrom : undefined,
       canReconnect: !run.revoked && !run.expired && !run.reading && run.view.listener === "interrupted" &&
@@ -108,7 +127,7 @@ export function createMeetings(driver: MeetingDriver, options: { pollMs?: number
       if (run !== active && (run.expires < Date.now() || runs.size >= 200)) {
         clearTimeout(run.expiry);
         run.wake?.();
-        void run.log.close();
+        void closeLogs(run);
         runs.delete(id);
       }
     }
@@ -119,7 +138,7 @@ export function createMeetings(driver: MeetingDriver, options: { pollMs?: number
     const id = randomUUID();
     const view: MeetingSnapshot = { id, ...selection, host: driver.simulated ? "Minutes demo" : hostname(), name: owner.name, version: 0, state: "draft",
       simulated: driver.simulated, language: { ...language }, recovered: false, stopRetries: 0, gap: false, elapsedMs: 0 };
-    const run: Run = { owner, view, expires: Date.now() + 10 * 60_000, connection, segmentNumber: 0, segmentStart: 0,
+    const run: Run = { owner, view, controller: new AbortController(), parts: [], expires: Date.now() + 10 * 60_000, connection, segmentNumber: 0, segmentStart: 0,
       cursor: 0, log: createTranscript(), confirmedSeq: 0, offeredSeq: 0, originalRead: 0, rejectedSegments: new Set(), times: [], pauses: [], revoked: false };
     runs.set(id, run);
     return visible(run);
@@ -182,7 +201,7 @@ export function createMeetings(driver: MeetingDriver, options: { pollMs?: number
     run.wake?.();
     if (run.revoked || run.expired || (status === "finished" && !run.originalRead)) {
       clearTimeout(run.expiry);
-      await run.log.close();
+      await closeLogs(run);
     }
   }
 
@@ -190,7 +209,8 @@ export function createMeetings(driver: MeetingDriver, options: { pollMs?: number
     clearTimeout(run.expiry);
     run.expiry = setTimeout(() => {
       run.expired = true;
-      void finish(run, "interrupted");
+      if (run.view.published) void closeLogs(run);
+      else void finish(run, "interrupted");
     }, tailMs) as unknown as NodeJS.Timeout;
     run.expiry.unref();
   }
@@ -252,18 +272,19 @@ export function createMeetings(driver: MeetingDriver, options: { pollMs?: number
           signal.addEventListener("abort", wake, { once: true });
         });
       }
-      const rows = valid() ? await run.log.page(afterSeq, 50, undefined, phase === "original") : [];
+      const log = phase === "original" ? run.finalLog ?? run.log : run.log;
+      const rows = valid() ? await log.page(afterSeq, 50, undefined, phase === "original") : [];
       if (!valid() || !await verify() || !valid()) {
         await finish(run, "interrupted");
         return;
       }
       const { state, mode, name, language, gaps, recap } = run.view;
-      const availableFrom = run.log.failed ? run.log.availableFrom : undefined;
-      const common = { meetingId: id, state, mode, name, output: language.output, phase, availableFrom,
+      const availableFrom = log.failed ? log.availableFrom : undefined;
+      const common = { meetingId: id, title: run.view.title, state, mode, name, output: language.output, phase, availableFrom,
         gaps, pauses: recap?.pauses, elapsedMs: recap?.elapsedMs };
       if (state === "done") resetTailExpiry(run);
       const nextSeq = rows.at(-1)?.seq ?? afterSeq;
-      const hasMore = run.log.count > nextSeq;
+      const hasMore = log.count > nextSeq;
       if (phase === "live") {
         const reread = state === "done" && !hasMore;
         run.offeredSeq = nextSeq;
@@ -277,18 +298,18 @@ export function createMeetings(driver: MeetingDriver, options: { pollMs?: number
       for (const row of lines) run.times[row.seq] = row.elapsedMs;
       run.originalRead += lines.length;
       run.originalSeq = nextSeq;
-      if (lines.length !== rows.length || run.log.failed) run.view.originalMissing = true;
-      const final = !hasMore || run.log.failed;
-      const complete = final && run.originalRead > 0 && run.originalRead === run.log.count && !run.view.originalMissing && !run.view.gap;
+      if (lines.length !== rows.length || log.failed) run.view.originalMissing = true;
+      const final = !hasMore || log.failed;
+      const complete = final && run.originalRead > 0 && run.originalRead === log.count && !run.view.originalMissing && !run.view.gap;
       if (final) {
         if (run.view.recap) {
           run.view.recap.hasText = run.originalRead > 0;
-          if (!complete && run.log.count > 0) run.view.recap.originalMissing = true;
+          if (!complete && log.count > 0) run.view.recap.originalMissing = true;
         }
         await finish(run, "finished");
       }
       return { ...common, lines, nextSeq, hasMore: !final, nextPhase: "original", final,
-        source: "Minutes JSONL", rejectedSegments: [...run.rejectedSegments], originalRead: run.originalRead, originalComplete: complete };
+        source: run.finalLog ? "Minutes transcript" : "Minutes JSONL", rejectedSegments: [...run.rejectedSegments], originalRead: run.originalRead, originalComplete: complete };
     } catch (error) {
       await finish(run, "interrupted");
       throw error;
@@ -313,10 +334,21 @@ export function createMeetings(driver: MeetingDriver, options: { pollMs?: number
     if (run.view.published) return { published: true } as const;
     const times = notes.topics.flatMap(topic => topic.items.map(item => run.times[item.seq]));
     if (times.some(time => time === undefined)) return;
-    return { data: { ...run.view.recap, notes, times }, commit() {
+    const data = { ...run.view.recap, notes: run.autoTitle || !run.view.title ? notes : { ...notes, title: run.view.title }, times };
+    return { data, async syncTitle() {
+      if (!run.autoTitle) return;
+      for (const part of run.parts) {
+        const result = await part.result;
+        if (result?.setTitle && !await result.setTitle(notes.title).catch(() => false)) data.titleSyncFailed = true;
+      }
+    }, commit() {
       clearTimeout(run.expiry);
       run.view.published = true;
-      void run.log.close();
+      if (run.finalLog) {
+        run.parts = [];
+        void run.log.close();
+        resetTailExpiry(run);
+      } else void closeLogs(run);
       run.times = [];
     } };
   }
@@ -390,6 +422,10 @@ export function createMeetings(driver: MeetingDriver, options: { pollMs?: number
           run.view.originalMissing = true;
         }
       }
+      if (run.segment.processed && (goal === "pause" || goal === "end") && !run.revoked) {
+        run.parts.push({ segment: run.segmentNumber, start: run.segmentStart - run.started!, end: run.log.count,
+          result: run.segment.processed(run.controller.signal).catch(() => undefined) });
+      }
       run.segment = undefined;
     }
     const now = Date.now();
@@ -410,12 +446,67 @@ export function createMeetings(driver: MeetingDriver, options: { pollMs?: number
     }
     run.ended = now;
     run.expires = now + 24 * 60 * 60_000;
+    if (goal === "end" && run.parts.length && !run.revoked) {
+      transition(run, "processing");
+      void prepareTranscript(run);
+      return;
+    }
     active = undefined;
     transition(run, goal === "end" ? "done" : "cancelled");
     if (goal === "end" && !run.revoked && run.view.listener) {
       resetTailExpiry(run);
-    } else await run.log.close();
+    } else await closeLogs(run);
     if (run.revoked) runs.delete(run.view.id);
+  }
+
+  async function prepareTranscript(run: Run) {
+    const log = createTranscript();
+    const recap = run.view.recap!;
+    let cursor = 0;
+    let incomplete = false;
+    try {
+      for (const part of run.parts) {
+        const result = await part.result;
+        if (run.revoked) return;
+        if (result?.named !== true) recap.titleSyncFailed = true;
+        if (result?.lines.length) {
+          run.rejectedSegments.delete(part.segment);
+          const base = log.count;
+          await log.append(result.lines.map(({ text, offsetMs }, index) => ({
+            seq: base + index + 1, segment: part.segment, line: index + 1, elapsedMs: part.start + offsetMs,
+            text: transcriptForOutput(clean(text), run.view.language.output),
+            native: JSON.stringify({ line: index + 1, offset_ms: offsetMs, text }),
+          })));
+        } else {
+          recap.fallback = true;
+          while (cursor < part.end) {
+            const rows = await run.log.page(cursor, Math.min(100, part.end - cursor), undefined, true);
+            if (!rows.length) { incomplete = true; break; }
+            const base = log.count;
+            if (rows.some(row => !row.native || run.rejectedSegments.has(row.segment))) incomplete = true;
+            await log.append(rows.map((row, i) => ({ ...row, seq: base + i + 1 })));
+            cursor = rows.at(-1)!.seq;
+          }
+        }
+        cursor = part.end;
+      }
+      if (log.failed || run.revoked) return;
+      run.finalLog = log;
+      recap.hasText = log.count > 0;
+      recap.originalMissing = run.view.originalMissing = incomplete;
+    } catch {
+      recap.fallback = true;
+    } finally {
+      if (!run.finalLog) {
+        recap.fallback = true;
+        await log.close();
+      }
+      if (!run.revoked) {
+        if (active === run) active = undefined;
+        transition(run, "done");
+        resetTailExpiry(run);
+      }
+    }
   }
 
   function ensurePoll() {
@@ -429,7 +520,8 @@ export function createMeetings(driver: MeetingDriver, options: { pollMs?: number
     transition(run, "checking");
     try {
       if (disposed || run.revoked || (verify && !await verify())) throw new Error("disconnected");
-      run.segment = await driver.start(run.view.environment, run.view.id, run.view.language);
+      run.segment = await driver.start(run.view.environment, run.view.id, run.view.language, run.view.title);
+      run.view.model = run.segment.model;
       if (run.revoked || disposed) {
         await stop(run, "revoke");
         return;
@@ -504,7 +596,12 @@ export function createMeetings(driver: MeetingDriver, options: { pollMs?: number
       switch (control.action) {
         case "start":
           if (state !== "draft") break;
-          run.view = { ...run.view, environment: control.environment, mode: control.mode,
+          const date = new Date();
+          const stamp = date.toLocaleDateString("sv-SE") + " " + date.toTimeString().slice(0, 5);
+          const online = control.environment === "online";
+          run.autoTitle = !control.title && (!!control.defaultTitle || !run.view.title);
+          const label = control.language?.recognition === "zh" ? (online ? "线上会议" : "线下会议") : (online ? "Online meeting" : "In-person meeting");
+          run.view = { ...run.view, title: control.title ?? control.defaultTitle ?? run.view.title ?? stamp + " " + label, environment: control.environment, mode: control.mode,
             language: control.language ? { ...control.language } : run.view.language };
           if (!connection && verify) { transition(run, "draft", "disconnected"); break; }
           if (active) { transition(run, "draft", "busy"); break; }
@@ -576,11 +673,12 @@ export function createMeetings(driver: MeetingDriver, options: { pollMs?: number
 
   async function readOwned(owner: MeetingOwner, id: string, afterSeq: number, limit: number, beforeSeq?: number, revision?: string) {
     const run = owned(owner, id);
-    if (run !== active || !run || run.revoked || (revision !== undefined && revision !== run.connection)) return;
-    const lines = await run.log.page(afterSeq, Math.min(100, limit), beforeSeq);
-    if (run !== active || run.revoked) return;
+    if (!run || (run !== active && !run.finalLog) || run.expired || run.revoked || (revision !== undefined && revision !== run.connection)) return;
+    const log = run.finalLog ?? run.log;
+    const lines = await log.page(afterSeq, Math.min(100, limit), beforeSeq);
+    if (run.revoked || run.expired) return;
     const nextSeq = lines.at(-1)?.seq ?? afterSeq;
-    return { lines: lines.map(({ native: _, ...line }) => line), nextSeq, hasMore: run.log.count > nextSeq, hasEarlier: (lines[0]?.seq ?? 1) > run.log.availableFrom,
+    return { lines: lines.map(({ native: _, ...line }) => line), nextSeq, hasMore: log.count > nextSeq, hasEarlier: (lines[0]?.seq ?? 1) > log.availableFrom,
       gap: run.view.gap, gaps: run.view.gaps };
   }
 
@@ -611,5 +709,5 @@ export function createMeetings(driver: MeetingDriver, options: { pollMs?: number
     if (active?.segment) throw new Error("Minutes stop unconfirmed. Check Minutes on this host.");
   }
 
-  return { propose, status, act, bindTurn, awaitingTurn: (id: string) => pending(id).length > 0, skillLoaded, preview, launch, launchFailed, turnEnded, listen, read: readOwned, poll, revoke, revokeBot, disconnect, dispose };
+  return { model: driver.model, propose, status, act, bindTurn, awaitingTurn: (id: string) => pending(id).length > 0, skillLoaded, preview, launch, launchFailed, turnEnded, listen, read: readOwned, poll, revoke, revokeBot, disconnect, dispose };
 }

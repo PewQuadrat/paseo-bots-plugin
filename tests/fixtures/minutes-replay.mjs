@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { parse } from "smol-toml";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, linkSync, readFileSync, readdirSync, unlinkSync, writeFileSync, renameSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -66,8 +67,10 @@ if (command === "--version") {
   const source = command === "record" ? "recording-sidecar" : "standalone";
   const path = join(root, "live.jsonl");
   writeFileSync(path, "", { mode: 0o600 });
+  const liveModel = process.env.MINUTES_CONFIG_PATH ? parse(readFileSync(process.env.MINUTES_CONFIG_PATH, "utf8")).live_transcript?.model : undefined;
+  const title = args.find(arg => arg.startsWith("--title="))?.slice(8);
   const pending = record + "." + process.pid;
-  writeFileSync(pending, JSON.stringify({ active: true, readyAt: Date.now() + (flags.startMs ?? 0), sources, pid: process.pid, session_id: session, source, jsonl_path: path, recognition: args[args.indexOf("--language") + 1] }),
+  writeFileSync(pending, JSON.stringify({ active: true, title, liveModel, readyAt: Date.now() + (flags.startMs ?? 0), sources, pid: process.pid, session_id: session, source, jsonl_path: path, recognition: args[args.indexOf("--language") + 1] }),
     { flag: "wx", mode: 0o600 });
   linkSync(pending, record);
   unlinkSync(pending);
