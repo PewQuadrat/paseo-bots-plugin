@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { constants, lstat, open, type FileHandle } from "node:fs/promises";
+import { constants, lstat, readdir, open, type FileHandle } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { z } from "zod";
 
 const nativeLine = z.strictObject({
@@ -22,6 +23,21 @@ export async function bindOriginal(path: string) {
   let failed = false;
   let invalid = false;
   let confirmed = false;
+  let archive: string | undefined;
+
+  async function locateArchive() {
+    const directory = join(dirname(path), "live-sessions");
+    const files = await readdir(directory).catch(() => []);
+    for (const name of files.sort().reverse()) {
+      if (!/^live-transcript-\d{8}-\d{9}\.jsonl$/u.test(name)) continue;
+      const candidate = join(directory, name);
+      const info = await lstat(candidate, { bigint: true }).catch(() => undefined);
+      if (info?.dev === identity.dev && info.ino === identity.ino && info.birthtimeNs === identity.birthtimeNs && info.isFile()) {
+        archive = path = candidate;
+        return;
+      }
+    }
+  }
 
   async function close() {
     const file = handle;
@@ -71,6 +87,7 @@ export async function bindOriginal(path: string) {
   }
 
   async function snapshot(events: FinalEvent[], final: boolean) {
+    if (final) await locateArchive();
     const verified: string[] = [];
     if (invalid || confirmed || (!events.length && !final)) return verified;
     try {
@@ -116,5 +133,5 @@ export async function bindOriginal(path: string) {
     }
   }
 
-  return { snapshot, close, get failed() { return failed; }, get confirmed() { return confirmed; } };
+  return { snapshot, close, get archive() { return archive; }, get failed() { return failed; }, get confirmed() { return confirmed; } };
 }

@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { UnconfirmedStop, type MeetingDriver, type MeetingSegment } from "./meetings.ts";
+import { processedTranscript } from "./minutes-processed.ts";
 import { bindOriginal } from "./minutes-original.ts";
 import { transcriptForOutput } from "./minutes-text.ts";
 import { defaultMinutesLanguage } from "../shared/minutes-language.ts";
@@ -26,7 +27,7 @@ const eventSchema = z.object({
 const eventPageSize = 32;
 const eventIdentity = eventSchema.pick({ seq: true, session_id: true, source: true, transcript_path: true, event_type: true });
 const captureStatus = z.object({
-  recording: z.boolean(), pid: z.int().positive().nullable(), live_transcript: z.boolean(),
+  wav_path: z.string().nullish(), recording: z.boolean(), pid: z.int().positive().nullable(), live_transcript: z.boolean(),
   dictation: z.boolean(), voice_session: z.boolean(), processing: z.boolean(),
 });
 const readiness = z.object({
@@ -112,6 +113,11 @@ export function createMinutesCli({ replay, onDisconnect }: { replay?: string; on
     data && isAbsolute(data) ? data : join(homedir(), ".minutes");
   const configPath = simulated ? join(root, "fixture.toml") : process.env.MINUTES_CONFIG_PATH ||
     join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "minutes/config.toml");
+  async function settings() {
+    const config = parse(await optionalFile(configPath) ?? "");
+    const model = z.object({ model: z.string().regex(/^[a-zA-Z0-9._-]+$/u).optional() }).parse(config.transcription ?? {}).model;
+    return { config, model };
+  }
   async function route(online: boolean) {
     const intent = online ? "call" : "room";
     const config = parse(await optionalFile(configPath) ?? "");
@@ -170,16 +176,38 @@ export function createMinutesCli({ replay, onDisconnect }: { replay?: string; on
   }
 
   const driver: MeetingDriver = {
-    simulated, check,
-    async start(environment, id, language) {
+    simulated, check, model: async () => (await settings()).model,
+    async start(environment, id, language, title) {
       const online = environment === "online";
       const source = online ? "recording-sidecar" : "standalone";
       const ready = await check(environment);
       const args = online ? ["record", "--call", "--source", ready.device, "--source", ready.system] :
         ["live", "--mic-only", "--device", ready.device];
       args.push("--language", language.recognition);
-      const child = spawn(executable, args, { stdio: "ignore", env: simulated ?
-        { ...process.env, PASEO_BOTS_MINUTES_REPLAY_RUN: id } : process.env });
+      if (online && title) args.push("--title=" + title);
+      const { config, model } = await settings();
+      const output = typeof config.output_dir === "string" ? config.output_dir : join(homedir(), "meetings");
+      const env = { ...process.env };
+      if (simulated) env.PASEO_BOTS_MINUTES_REPLAY_RUN = id;
+      if (model && !simulated) {
+        const folder = z.object({ model_path: z.string().optional() }).parse(config.transcription).model_path ?? join(root, "models");
+        await access(join(folder, "ggml-" + model + ".bin"), constants.R_OK).catch(() => { throw new Error("model"); });
+      }
+      const tempConfig = model ? await mkdtemp(join(tmpdir(), "minutes-meeting-")) : undefined;
+      if (tempConfig) {
+        env.MINUTES_CONFIG_PATH = join(tempConfig, "config.toml");
+        try {
+          const live = z.record(z.string(), z.unknown()).parse(config.live_transcript ?? {});
+          await writeFile(env.MINUTES_CONFIG_PATH, stringify({ ...config, live_transcript: { ...live, model } }), { mode: 0o600 });
+        } catch (error) {
+          await rm(tempConfig, { recursive: true, force: true });
+          throw error;
+        }
+      }
+      const started = Date.now();
+      let wav: string | undefined;
+      const child = spawn(executable, args, { stdio: "ignore", env });
+      if (tempConfig) child.once("close", () => { void rm(tempConfig, { recursive: true, force: true }).catch(() => undefined); });
       let closed = false;
       let signalled = false;
       let uncertain = false;
@@ -249,7 +277,12 @@ export function createMinutesCli({ replay, onDisconnect }: { replay?: string; on
           (!state.recording || (state.pid !== null && state.pid !== child.pid));
       }
       const segment: MeetingSegment = {
-        device: ready.device,
+        device: ready.device, model,
+        processed: !title || simulated ? undefined : async signal => processedTranscript({
+          root, output, title, signal, started, pid: child.pid!, cursor: ready.cursor,
+          wav: original?.archive?.replace(/\.jsonl$/u, ".wav") ?? wav,
+          events: () => json(["events", "--event-type", "AudioProcessed", "--since-seq", String(ready.cursor), "--limit", "100"]),
+        }),
         async read() {
           await verify();
           const current = await route(online).catch(() => { throw new Error("source"); });
@@ -300,7 +333,11 @@ export function createMinutesCli({ replay, onDisconnect }: { replay?: string; on
           if (current.active && current.pid === child.pid && current.source === source &&
               current.session_id &&
               current.jsonl_path && isAbsolute(current.jsonl_path)) {
-            if (online && (await capture()).pid !== child.pid) break;
+            if (online) {
+              const recording = await capture();
+              if (recording.pid !== child.pid) break;
+              wav = recording.wav_path ?? undefined;
+            }
             bound = current;
             await verify();
             if (current.jsonl_path === join(root, simulated ? "live.jsonl" : "live-transcript.jsonl")) {

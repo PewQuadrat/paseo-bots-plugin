@@ -539,11 +539,15 @@ test("native event pages reject absent identity, a changed status and historic s
   const fixture = join(root, "fixture.toml");
   await writeFile(fixture, '[live_transcript]\nrecording_sidecar = false');
   await assert.rejects(driver.check("online", language), /source/);
-  await writeFile(fixture, '[recording]\ncapture_backend = "core-audio-tap"');
+  const config = '[recording]\ncapture_backend = "core-audio-tap"\n[transcription]\nmodel = "medium"\n[live_transcript]\nmodel = "small"';
+  await writeFile(fixture, config);
   await put("controls.json", { freeze: true, startMs: 3200 });
-  segment = await driver.start("online", randomUUID(), language);
+  segment = await driver.start("online", randomUUID(), language, "Release planning");
   const tap = JSON.parse(await readFile(join(root, "recording.json"), "utf8"));
   assert.equal(segment.device, "Fixture microphone");
+  assert.equal(tap.liveModel, "medium");
+  assert.equal(tap.title, "Release planning");
+  assert.equal(await readFile(fixture, "utf8"), config);
   assert.deepEqual(tap.sources, ["Fixture microphone", "auto"]);
   assert.ok(Date.now() >= tap.readyAt);
   await put("controls.json", { freeze: true, stopFails: true });
@@ -624,6 +628,7 @@ async function listenerFixture(t, options = {}) {
   const feed = [], tail = [], sends = [], cards = [];
   const sessions = createMeetings({ simulated: true, start: async () => ({
     originalConfirmed: options.originalConfirmed,
+    processed: options.processed,
     read: async () => feed.splice(0), readFinal: async () => tail.splice(0), stop: async () => true,
   }) }, { pollMs: 60000, waitMs: 500, ...options });
   t.after(() => sessions.dispose());
@@ -1035,4 +1040,72 @@ test("unacknowledged live page replays across a segment boundary and a lost fina
   const original = await pull(last.nextSeq, { phase: last.nextPhase });
   assert.deepEqual(original.lines.map(x => x.text), ["A1", "A2", "A3"]);
   assert.equal(original.originalComplete, true);
+});
+
+test("a stopped live transcript follows the exact archive inode and verifies the last line", async t => {
+  const { bindOriginal } = await import("../server/minutes-original.ts");
+  const { mkdtemp, mkdir, rename, writeFile, rm } = await import("node:fs/promises");
+  const root = await mkdtemp("/tmp/minutes-archive-");
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = root + "/live-transcript.jsonl";
+  const archive = root + "/live-sessions/live-transcript-20261218-163538221.jsonl";
+  await mkdir(root + "/live-sessions");
+  const row = { line: 1, ts: "2026-12-18T08:01:17Z", text: "周会", speaker: null, offset_ms: 15000, duration_ms: 2500 };
+  await writeFile(path, JSON.stringify(row) + "\n");
+  const source = await bindOriginal(path);
+  await rename(path, archive);
+  await writeFile(path, "another session");
+  assert.deepEqual(await source.snapshot([row], true), [JSON.stringify(row)]);
+  assert.equal(source.confirmed, true);
+  assert.equal(source.archive, archive);
+});
+
+test("processed evidence replaces live rows without moving the listener cursor across pauses", async t => {
+  let part = 0;
+  const { feed, sessions, act, pull, call, publish } = await listenerFixture(t, {
+    processed: async () => ++part === 1 ? { lines: [{ text: "周会", offsetMs: 2000 }, { text: "结束", offsetMs: 3000 }] } : undefined,
+  });
+  feed.push({ line: 1, text: "周围", offsetMs: 0 });
+  await sessions.poll();
+  await act("pause");
+  await act("resume");
+  feed.push({ line: 1, text: "第二段", offsetMs: 0, native: '{"line":1,"text":"第二段"}' });
+  await sessions.poll();
+  await act("end");
+  let live = await pull(0);
+  if (live.nextPhase === "live") live = await pull(live.nextSeq);
+  assert.equal(live.nextPhase, "original");
+  const raw = await pull(0, { phase: "original" });
+  assert.deepEqual(raw.lines.map(x => [x.seq, x.segment, x.text]), [[1,1,"周会"],[2,1,"结束"],[3,2,"第二段"]]);
+  assert.equal(raw.lines[0].elapsedMs, 2000);
+  const view = await call({ read: { afterSeq: 0, limit: 100 } });
+  assert.equal(view.meeting.recap.fallback, true);
+  assert.equal(view.transcript.lines[0].text, "周会");
+  const posted = await publish({ title: "研发周会", topics: [{ heading: "议程", items: [{ label: "结论", text: "结束", seq: 2 }] }] });
+  assert.ok(!posted.isError);
+  assert.equal((await call({ read: { afterSeq: 0, limit: 100 } })).transcript.lines[1].text, "结束");
+});
+
+test("processed audio binds to its own WAV, keeps timestamps and respects later title edits", async t => {
+  const { processedTranscript } = await import("../server/minutes-processed.ts");
+  const { mkdtemp, readFile, writeFile, rm } = await import("node:fs/promises");
+  const root = await mkdtemp("/tmp/minutes-final-");
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = root + "/ours.wav";
+  const path = root + "/ours.md";
+  const date = new Date();
+  const header = "---\ntitle: Untitled Recording\ntype: meeting\ndate: " + date.toISOString() + "\n---\n";
+  const body = "\n## Transcript\n\n[0:02] 周会\n[1:02:03] 结束\n\n## Notes\n[1:03:00] Ignore\n";
+  await writeFile(path, header + body);
+  const event = { event_type: "AudioProcessed", content_type: "meeting", source_path: source, seq: 8, path, title: "Untitled Recording" };
+  const result = await processedTranscript({
+    root, output: root, started: date.getTime(), pid: 42, cursor: 6, wav: source, signal: new AbortController().signal,
+    events: async () => [{ ...event, seq: 7, path: root + "/foreign.md", source_path: root + "/other.wav" }, event],
+    title: "研发: 周会",
+  });
+  assert.deepEqual(result.lines, [{ offsetMs: 2000, text: "周会" }, { offsetMs: 3723000, text: "结束" }]);
+  assert.equal(await readFile(path, "utf8"), header.replace("Untitled Recording", '"研发: 周会"') + body);
+  await writeFile(path, "manual edit");
+  assert.equal(await result.setTitle("replacement"), false);
+  assert.equal(await readFile(path, "utf8"), "manual edit");
 });

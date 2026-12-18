@@ -5,11 +5,12 @@ import { minutesLanguage, minutesOutput } from "./minutes-language.ts";
 
 export const meetingEnvironment = z.enum(["online", "offline"]);
 export const meetingMode = z.enum(["listen", "called", "join"]);
-export const meetingState = z.enum(["draft", "cancelled", "checking", "active", "interrupted", "stopping", "stopFailed", "paused", "done"]);
+export const meetingState = z.enum(["draft", "cancelled", "checking", "active", "interrupted", "stopping", "processing", "stopFailed", "paused", "done"]);
 export const meetingIssue = z.enum(["busy", "disconnected", "unsupported", "model", "permission", "source", "binding", "interrupted", "stop", "stale"]);
+export const meetingTitle = z.string().trim().min(1).max(160).regex(/^[^\p{Cc}\u2028\u2029]+$/u);
 const version = z.int().nonnegative();
 export const meetingAction = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("start"), version, environment: meetingEnvironment, mode: meetingMode, language: minutesLanguage.optional() }),
+  z.object({ action: z.literal("start"), version, title: meetingTitle.optional(), defaultTitle: meetingTitle.optional(), environment: meetingEnvironment, mode: meetingMode, language: minutesLanguage.optional() }),
   z.object({ action: z.literal("language"), version, language: minutesLanguage }),
   z.object({ action: z.literal("mode"), version, mode: meetingMode }),
   z.object({ action: z.enum(["reconnect", "cancel", "pause", "resume", "end", "retryStop", "recover", "recheck", "reset"]), version }),
@@ -21,11 +22,13 @@ const topic = z.strictObject({ heading: z.string().trim().min(1).max(160), items
 export const meetingNotes = z.strictObject({ title: z.string().trim().min(1).max(160), topics: z.array(topic).min(1).max(20) });
 export type MeetingNotes = z.infer<typeof meetingNotes>;
 export const meetingRecap = z.object({
+  fallback: z.boolean().optional(), titleSyncFailed: z.boolean().optional(),
   notes: meetingNotes.optional(), times: z.array(version).optional(),
   meetingId: z.uuid(), hasText: z.boolean().optional(), originalMissing: z.boolean().optional(), availableFrom: z.int().positive().optional(), gaps, output: minutesOutput, elapsedMs: z.number(),
   pauses: z.array(z.object({ from: z.number(), to: z.number() })), gap: z.boolean(),
 });
 export const meetingSnapshot = z.object({
+  transcriptAvailable: z.boolean().optional(), title: meetingTitle.optional(), model: z.string().optional(),
   device: z.string().optional(), resuming: z.boolean().optional(),
   id: z.uuid(), version, name: z.string(), host: z.string(), environment: meetingEnvironment, mode: meetingMode,
   state: meetingState, remoteMissing: z.boolean().optional(), originalMissing: z.boolean().optional(), availableFrom: z.int().positive().optional(), language: minutesLanguage, recovered: z.boolean(), stopRetries: z.int().nonnegative(), issue: meetingIssue.optional(), simulated: z.boolean(), connected: z.boolean().optional(),

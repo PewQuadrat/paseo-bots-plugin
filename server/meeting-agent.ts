@@ -38,7 +38,7 @@ export function registerMeetingAgent(server: PluginServerContext, meetings: Retu
   }
 
   async function propose(paseo: PaseoApi, agentId: string,
-    selection?: Pick<MeetingSnapshot, "environment" | "mode">, publish?: (item: TimelineItem) => void) {
+    selection?: Pick<MeetingSnapshot, "environment" | "mode" | "title">, publish?: (item: TimelineItem) => void) {
     const owner = await ownerFor(paseo, agentId);
     if (!owner) return;
     const state = await (await service).state("minutes");
@@ -58,6 +58,7 @@ export function registerMeetingAgent(server: PluginServerContext, meetings: Retu
       const preview = meetings.preview(owner, id, connection.revision, notes);
       if (!preview) return false;
       if ("published" in preview) return true;
+      await preview.syncTitle();
       await paseo.agents.ref(agentId).timeline.append({ type: "plugin", id: id + "-recap", kind: meetingRecapKind,
         version: 1, data: preview.data });
       preview.commit();
@@ -148,6 +149,7 @@ export function registerMeetingAgent(server: PluginServerContext, meetings: Retu
     };
     let meeting = control ? await meetings.act(owner, id, control, revision, verify) : meetings.status(owner, id);
     if (!meeting) return {};
+    if (meeting.state === "draft") meeting.model = await meetings.model?.().catch(() => undefined);
     const reconnect = control?.action === "reconnect" && control.version === meeting.version && revision !== undefined;
     const launch = control?.action === "start" || reconnect ? meetings.launch(owner, id, reconnect, revision) : undefined;
     if (launch) {
